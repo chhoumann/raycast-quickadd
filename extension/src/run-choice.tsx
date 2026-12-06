@@ -4,10 +4,12 @@ import {
   Color,
   Form,
   Icon,
+  Keyboard,
   type LaunchProps,
   List,
   Toast,
   open,
+  openExtensionPreferences,
   popToRoot,
   showHUD,
   getPreferenceValues,
@@ -20,7 +22,7 @@ import {
   useCachedState,
   useFrecencySorting,
 } from "@raycast/utils";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   obsidianOpenUrl,
   prepareVault,
@@ -44,6 +46,8 @@ import {
 } from "./lib/interactive";
 import type { ChoiceSummary } from "./lib/types";
 import {
+  NO_QUICKADD_VAULT,
+  OBSIDIAN_MISSING,
   type Readiness,
   type Registry,
   type Vault,
@@ -61,23 +65,94 @@ interface RunChoiceContext {
   relaunched?: boolean;
 }
 
+const SEARCH_CHOICES = "Search QuickAdd choices...";
+
 export default function RunChoiceCommand(
   props: LaunchProps<{ launchContext: RunChoiceContext }>,
 ) {
   const context = props.launchContext ?? {};
-  const [registry] = useState(() => readRegistry());
+  const [registry, setRegistry] = useState(readRegistry);
+  const retry = () => setRegistry(readRegistry());
+  if (!registry) {
+    return (
+      <ProblemView
+        title="Obsidian not found"
+        message={OBSIDIAN_MISSING}
+        onRetry={retry}
+      />
+    );
+  }
   const chosen = chooseVault(
     context.vaultPath ?? getPreferenceValues<Preferences>().vaultPath,
     registry,
   );
-  if (chosen.kind === "pick") {
-    return <VaultPicker vaults={chosen.vaults} registry={registry} />;
+  switch (chosen.kind) {
+    case "none":
+      return (
+        <ProblemView
+          title="No vault to run in"
+          message={NO_QUICKADD_VAULT}
+          onRetry={retry}
+        />
+      );
+    case "pick":
+      return <VaultPicker vaults={chosen.vaults} registry={registry} />;
+    case "vault":
+      return <VaultGate vault={chosen.vault} {...context} />;
   }
-  return <VaultGate vault={chosen.vault} registry={registry} {...context} />;
 }
 
 function runChoiceDeeplink(context: RunChoiceContext): string {
   return createDeeplink({ command: "run-choice", context });
+}
+
+/** Says what is wrong and offers the ways out of it. */
+function ProblemView({
+  title,
+  message,
+  vault,
+  onRetry,
+  children,
+}: {
+  title: string;
+  message: string;
+  vault?: Vault;
+  onRetry: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <List>
+      <List.EmptyView
+        icon={Icon.ExclamationMark}
+        title={title}
+        description={message}
+        actions={
+          <ActionPanel>
+            {children}
+            <Action
+              title="Try Again"
+              icon={Icon.ArrowClockwise}
+              shortcut={Keyboard.Shortcut.Common.Refresh}
+              onAction={onRetry}
+            />
+            {vault && (
+              <Action.Open
+                title="Open Obsidian"
+                icon={Icon.AppWindow}
+                shortcut={Keyboard.Shortcut.Common.Open}
+                target={obsidianOpenUrl(vault)}
+              />
+            )}
+            <Action
+              title="Open Extension Preferences"
+              icon={Icon.Gear}
+              onAction={openExtensionPreferences}
+            />
+          </ActionPanel>
+        }
+      />
+    </List>
+  );
 }
 
 function VaultPicker({
@@ -89,12 +164,6 @@ function VaultPicker({
 }) {
   return (
     <List searchBarPlaceholder="Search vaults...">
-      {vaults.length === 0 && (
-        <List.EmptyView
-          icon={Icon.ExclamationMark}
-          title="No vault has QuickAdd enabled"
-        />
-      )}
       {vaults.map((vault) => (
         <List.Item
           key={vault.path}
@@ -118,7 +187,7 @@ function VaultPicker({
               <Action.Push
                 title="Show Choices"
                 icon={Icon.List}
-                target={<VaultGate vault={vault} registry={registry} />}
+                target={<VaultGate vault={vault} />}
               />
             </ActionPanel>
           }
@@ -128,26 +197,39 @@ function VaultPicker({
   );
 }
 
-function VaultGate({
-  vault,
-  registry,
-  choiceId,
-  value,
-  relaunched,
-}: {
+interface GateProps {
   vault: Vault;
-  registry: Registry;
   choiceId?: string;
   value?: string;
   relaunched?: boolean;
-}) {
+}
+
+/** Each retry is a fresh gate: it rereads Obsidian's vault list and asks QuickAdd again. */
+function VaultGate(props: GateProps) {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <Gate
+      key={attempt}
+      {...props}
+      onRetry={() => setAttempt((count) => count + 1)}
+    />
+  );
+}
+
+function Gate({
+  vault,
+  choiceId,
+  value,
+  relaunched,
+  onRetry,
+}: GateProps & { onRetry: () => void }) {
   const [readiness, setReadiness] = useState<Readiness>();
   // Raycast double-invokes effects (StrictMode); the ref keeps it to one open.
   const readyRef = useRef<Promise<Readiness> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    readyRef.current ??= prepareVault(vault, choiceId, registry);
+    readyRef.current ??= prepareVault(vault, readRegistry());
     void readyRef.current.then((result) => {
       if (cancelled) return;
       if (result.ok && result.opened && !relaunched) {
@@ -170,33 +252,68 @@ function VaultGate({
     };
   }, []);
 
-  if (!readiness) return <List isLoading />;
-  if (!readiness.ok) {
+  if (!readiness) {
     return (
-      <List>
-        <List.EmptyView
-          icon={Icon.ExclamationMark}
-          title={`Could not open ${vault.name}`}
-          description={readiness.message}
-        />
-      </List>
+      <List
+        isLoading
+        searchBarPlaceholder={choiceId ? undefined : SEARCH_CHOICES}
+      />
     );
   }
-  const choice =
-    choiceId && readiness.choices.find(({ id }) => id === choiceId);
-  return choice ? (
-    <DirectChoice vault={vault} choice={choice} value={value} />
-  ) : (
-    <ChoiceList vault={vault} choices={readiness.choices} />
+  if (!readiness.ok) {
+    return (
+      <ProblemView
+        title={`Could not open ${vault.name}`}
+        message={readiness.message}
+        vault={vault}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (!choiceId) {
+    return (
+      <ChoiceList
+        vault={vault}
+        choices={readiness.choices}
+        onReload={onRetry}
+      />
+    );
+  }
+  const choice = readiness.choices.find(({ id }) => id === choiceId);
+  if (!choice) {
+    return (
+      <ProblemView
+        title="Choice not found"
+        message={`The choice this Quicklink runs is no longer in ${vault.name}. Pin it again from the list.`}
+        vault={vault}
+        onRetry={onRetry}
+      >
+        <Action.Push
+          title="Show All Choices"
+          icon={Icon.List}
+          target={<VaultGate vault={vault} />}
+        />
+      </ProblemView>
+    );
+  }
+  return (
+    <DirectChoice
+      vault={vault}
+      choice={choice}
+      value={value}
+      onRetry={onRetry}
+    />
   );
 }
 
 function ChoiceList({
   vault,
   choices,
+  onReload,
 }: {
   vault: Vault;
   choices: ChoiceSummary[];
+  onReload: () => void;
 }) {
   const runnable = choices.filter((choice) => choice.runnable);
   // The hook sorts in place and cannot tell visited items from the rest, so it
@@ -219,7 +336,20 @@ function ChoiceList({
   const sections = groupByParent(runnable);
 
   return (
-    <List searchBarPlaceholder="Search QuickAdd choices...">
+    <List searchBarPlaceholder={SEARCH_CHOICES}>
+      <List.EmptyView
+        title="No choices found"
+        description={
+          runnable.length === 0
+            ? "Add a choice in QuickAdd's settings in Obsidian, then reload."
+            : undefined
+        }
+        actions={
+          <ActionPanel>
+            <ReloadAction onReload={onReload} />
+          </ActionPanel>
+        }
+      />
       <List.Section title="Recent">
         {recent.map((choice) => (
           <ChoiceItem
@@ -227,6 +357,7 @@ function ChoiceList({
             vault={vault}
             choice={choice}
             onRun={visit}
+            onReload={onReload}
           />
         ))}
       </List.Section>
@@ -238,6 +369,7 @@ function ChoiceList({
               vault={vault}
               choice={choice}
               onRun={visit}
+              onReload={onReload}
             />
           ))}
         </List.Section>
@@ -254,10 +386,12 @@ function DirectChoice({
   vault,
   choice,
   value,
+  onRetry,
 }: {
   vault: Vault;
   choice: ChoiceSummary;
   value?: string;
+  onRetry: () => void;
 }) {
   const [current, setCurrent] = useState<CurrentNote>();
   const asking = asksForCurrentNote(choice) && current === undefined;
@@ -287,7 +421,6 @@ function DirectChoice({
           phase: "error",
           message: error instanceof Error ? error.message : String(error),
         });
-        void showFailureToast(error, { title: "Could not run choice" });
       },
     );
     return () => {
@@ -318,16 +451,26 @@ function DirectChoice({
   }
   if (view.phase === "error") {
     return (
-      <List>
-        <List.EmptyView
-          icon={Icon.ExclamationMark}
-          title="Could not open choice"
-          description={view.message}
-        />
-      </List>
+      <ProblemView
+        title={`Could not run ${choice.name}`}
+        message={view.message}
+        vault={vault}
+        onRetry={onRetry}
+      />
     );
   }
   return <Form isLoading />;
+}
+
+function ReloadAction({ onReload }: { onReload: () => void }) {
+  return (
+    <Action
+      title="Reload Choices"
+      icon={Icon.ArrowClockwise}
+      shortcut={Keyboard.Shortcut.Common.Refresh}
+      onAction={onReload}
+    />
+  );
 }
 
 /** Group runnable choices by their Multi folder path (root-level first). */
@@ -352,10 +495,12 @@ function ChoiceItem({
   vault,
   choice,
   onRun,
+  onReload,
 }: {
   vault: Vault;
   choice: ChoiceSummary;
   onRun: (choice: ChoiceSummary) => void;
+  onReload: () => void;
 }) {
   const { push, pop } = useNavigation();
 
@@ -489,6 +634,7 @@ function ChoiceItem({
             icon={Icon.Link}
             content={deeplink}
           />
+          <ReloadAction onReload={onReload} />
         </ActionPanel>
       }
     />

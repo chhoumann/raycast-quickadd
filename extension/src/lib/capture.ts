@@ -4,7 +4,12 @@ import { doneMessage } from "./interactive";
 import { prepareVault, runChoice } from "./obsidianCli";
 import { resolveCaptureChoice } from "./capture-choice";
 import { headlessCurrentNote } from "./current-note";
-import { chooseVault, readRegistry } from "./vaults";
+import {
+  NO_QUICKADD_VAULT,
+  OBSIDIAN_MISSING,
+  chooseVault,
+  readRegistry,
+} from "./vaults";
 
 export interface CaptureContext {
   vaultPath?: string;
@@ -23,15 +28,15 @@ export async function capture(
   });
   try {
     const registry = readRegistry();
+    if (!registry) throw new Error(OBSIDIAN_MISSING);
     const chosen = chooseVault(contextVaultPath ?? vaultPath, registry);
+    if (chosen.kind === "none") throw new Error(NO_QUICKADD_VAULT);
     if (chosen.kind === "pick") {
       throw new Error(
-        chosen.vaults.length > 0
-          ? "Several vaults have QuickAdd. Choose one in the extension's Vault preference."
-          : "No vault has QuickAdd enabled.",
+        "Several vaults have QuickAdd. Choose one in the extension's Vault preference.",
       );
     }
-    const ready = await prepareVault(chosen.vault, undefined, registry);
+    const ready = await prepareVault(chosen.vault, registry);
     if (!ready.ok) throw new Error(ready.message);
     const choice = resolveCaptureChoice(ready.choices, captureChoice);
     const result = await runChoice(chosen.vault, choice.id, {

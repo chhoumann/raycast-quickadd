@@ -1,4 +1,4 @@
-import { Action, ActionPanel, Icon, List } from "@raycast/api";
+import { Action, ActionPanel, Icon, Keyboard, List } from "@raycast/api";
 import { showFailureToast, usePromise } from "@raycast/utils";
 import { useEffect } from "react";
 import { type CurrentNote, noteItems } from "./lib/current-note";
@@ -111,12 +111,19 @@ export function CurrentNotePicker({
   choice: Pick<ChoiceSummary, "name" | "currentNote">;
   onPick: (current: CurrentNote) => void;
 }) {
-  // A toast, because the "No current note" row would hide an empty view.
-  const { data, isLoading } = usePromise(suggestNotes, [vault], {
-    onError: (error) => {
-      void showFailureToast(error, { title: "Could not load notes" });
+  const optional = choice.currentNote === "optional";
+  const { data, isLoading, error, revalidate } = usePromise(
+    suggestNotes,
+    [vault],
+    {
+      onError: (error) => {
+        // The "No current note" row hides the empty view, so say it in a toast.
+        if (optional) {
+          void showFailureToast(error, { title: "Could not load notes" });
+        }
+      },
     },
-  });
+  );
 
   return (
     <List
@@ -124,7 +131,22 @@ export function CurrentNotePicker({
       navigationTitle={`Current Note for ${choice.name}`}
       searchBarPlaceholder="Search notes"
     >
-      {choice.currentNote === "optional" && (
+      <List.EmptyView
+        icon={error ? Icon.ExclamationMark : Icon.Document}
+        title={error ? "Could not load notes" : "No notes found"}
+        description={error?.message}
+        actions={
+          <ActionPanel>
+            <Action
+              title="Try Again"
+              icon={Icon.ArrowClockwise}
+              shortcut={Keyboard.Shortcut.Common.Refresh}
+              onAction={revalidate}
+            />
+          </ActionPanel>
+        }
+      />
+      {optional && (
         <List.Section>
           <List.Item
             icon={Icon.Circle}

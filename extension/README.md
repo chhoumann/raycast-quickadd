@@ -56,6 +56,8 @@ When a run ends, the toast reads "Created Books/Piranesi.md" or "Added to Inbox.
 
 The extension reads Obsidian's vault list and uses the one vault that has QuickAdd enabled. When several vaults have it, **Run QuickAdd Choice** lists them and the capture commands ask you to set the **Vault** preference. When the vault is closed, the extension opens it, waits until QuickAdd answers, and brings Raycast back to the front.
 
+Before every run the extension checks that the vault it reaches is the one you meant, by its folder and not only by its name. When something is in the way, it says what: Obsidian's command line interface is off, QuickAdd is not enabled in the vault, or the vault's folder is not one Obsidian knows. Fix it and press **Try Again** (⌘R). **Reload Choices** (⌘R) on the list fetches your choices again after you change them in QuickAdd.
+
 ## Requirements
 
 | What                                                             | Needs                                                                                                                                             |
