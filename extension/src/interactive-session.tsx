@@ -35,9 +35,9 @@ import type { Vault } from "./lib/vaults";
 export const STALL_MS = 3000;
 
 /**
- * What the window shows around a run that has no prompt on screen. A pinned
- * choice passes through three loading views before its first prompt, and they
- * share this so the window does not change under the user.
+ * What the window shows around a run that has no prompt on screen. The start
+ * of a pinned choice and the wait for its first prompt are two views, and they
+ * share this so the window does not change between them.
  */
 export function runningChrome(choiceName: string) {
   return {

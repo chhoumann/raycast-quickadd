@@ -3,7 +3,7 @@
 ## [Hotkeys for choices] - {PR_MERGE_DATE}
 
 - Switch Vault, in the choice list's actions, shows another vault's choices when several vaults have QuickAdd. Pin a choice from there and its Quicklink runs in that vault.
-- A pinned choice keeps one loading view until its first prompt, where it used to flash a list, a form, and a list.
+- A pinned choice shows a loading list until its first prompt, where it used to switch to an empty form and back.
 - The README has the steps for giving a choice its own hotkey, and Run QuickAdd Choice's description points to them.
 
 ## [Clearer errors] - {PR_MERGE_DATE}

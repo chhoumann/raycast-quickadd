@@ -339,17 +339,17 @@ function ChoiceList({
     .slice(0, 5);
   const sections = groupByParent(runnable);
 
-  const [others] = useState(() => {
+  const [switchable] = useState(() => {
     const registry = readRegistry();
     return registry && { registry, vaults: vaultsWithQuickAdd(registry) };
   });
   const listActions = (
     <ActionPanel.Section>
-      {others && others.vaults.length > 1 && (
+      {switchable && switchable.vaults.length > 1 && (
         <Action.Push
           title="Switch Vault"
           icon={Icon.Switch}
-          target={<VaultPicker {...others} />}
+          target={<VaultPicker {...switchable} />}
         />
       )}
       <Action
