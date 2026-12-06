@@ -230,6 +230,22 @@ describe("ensureVaultReady", () => {
     expect(opened).toHaveLength(1);
   });
 
+  it("passes on QuickAdd's own error instead of waiting for a better answer", async () => {
+    const { deps, opened, elapsed } = obsidian({ open: true });
+    const runCli = deps.runCli;
+    deps.runCli = async (args) =>
+      args[1] === "quickadd:list"
+        ? '{"command":"quickadd:list","ok":false,"error":"settings are unreadable"}'
+        : runCli(args);
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+      ok: false,
+      message:
+        "QuickAdd could not list the choices in e2e-vault: settings are unreadable",
+    });
+    expect(opened).toEqual([]);
+    expect(elapsed()).toBe(0);
+  });
+
   it("blames QuickAdd, not Obsidian, when an enabled QuickAdd never answers", async () => {
     const { deps, opened, elapsed } = obsidian({
       open: true,

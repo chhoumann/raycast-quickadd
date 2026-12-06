@@ -118,11 +118,21 @@ export function CurrentNotePicker({
     {
       onError: (error) => {
         // The "No current note" row hides the empty view, so say it in a toast.
+        // That row has Reload Notes.
         if (optional) {
           void showFailureToast(error, { title: "Could not load notes" });
         }
       },
     },
+  );
+
+  const reload = (
+    <Action
+      title="Reload Notes"
+      icon={Icon.ArrowClockwise}
+      shortcut={Keyboard.Shortcut.Common.Refresh}
+      onAction={revalidate}
+    />
   );
 
   return (
@@ -135,16 +145,7 @@ export function CurrentNotePicker({
         icon={error ? Icon.ExclamationMark : Icon.Document}
         title={error ? "Could not load notes" : "No notes found"}
         description={error?.message}
-        actions={
-          <ActionPanel>
-            <Action
-              title="Try Again"
-              icon={Icon.ArrowClockwise}
-              shortcut={Keyboard.Shortcut.Common.Refresh}
-              onAction={revalidate}
-            />
-          </ActionPanel>
-        }
+        actions={<ActionPanel>{reload}</ActionPanel>}
       />
       {optional && (
         <List.Section>
@@ -159,6 +160,7 @@ export function CurrentNotePicker({
                   icon={Icon.Play}
                   onAction={() => onPick("none")}
                 />
+                {reload}
               </ActionPanel>
             }
           />

@@ -99,8 +99,11 @@ export type Readiness =
 const POLL_MS = 500;
 const OPEN_TIMEOUT_MS = 20_000;
 
-/** The vault's choices, or how far it got: not answering as itself, or answering without QuickAdd. */
-type Probe = ChoiceSummary[] | "closed" | "silent";
+/**
+ * The vault's choices, or how far it got: not answering as itself, answering
+ * without QuickAdd, or QuickAdd answering with an error of its own.
+ */
+type Probe = ChoiceSummary[] | "closed" | "silent" | { error: string };
 
 /**
  * Makes sure commands sent to `vault.name` reach this vault and its QuickAdd.
@@ -140,10 +143,11 @@ export async function ensureVaultReady(
     try {
       const list = JSON.parse(await cli("quickadd:list")) as ListResponse;
       if (list.ok === true) return list.choices ?? [];
+      return { error: list.error ?? "no reason given" };
     } catch {
       // Not JSON: Obsidian's "command not found", or nothing at all.
+      return "silent";
     }
-    return "silent";
   };
   /** False only when Obsidian says so. No answer means the vault is still loading. */
   const quickAddEnabled = async () => {
@@ -161,7 +165,13 @@ export async function ensureVaultReady(
   let state: Probe = entry.open ? await probe() : "closed";
   const deadline = deps.now() + OPEN_TIMEOUT_MS;
   for (;;) {
-    if (typeof state !== "string") return { ok: true, opened, choices: state };
+    if (Array.isArray(state)) return { ok: true, opened, choices: state };
+    if (typeof state === "object") {
+      return {
+        ok: false,
+        message: `QuickAdd could not list the choices in ${vault.name}: ${state.error}`,
+      };
+    }
     if (state === "silent" && !(await quickAddEnabled())) {
       return {
         ok: false,

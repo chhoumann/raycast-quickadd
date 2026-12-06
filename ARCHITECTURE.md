@@ -43,7 +43,7 @@ Before it runs anything, `ensureVaultReady` checks that the vault answers as its
 
 - **The vault does not answer as itself.** It is closed, still loading, or Obsidian is not running. The extension opens `obsidian://open?vault=<name>` once, which also starts Obsidian, and polls every 500 ms for up to 20 seconds. Opening a vault brings Obsidian to the front, so **Run QuickAdd Choice** then reopens itself through its own deeplink to bring Raycast back. A `relaunched` flag in that deeplink stops it from doing so twice.
 - **The vault answers, but `quickadd:list` does not.** `plugins:enabled filter=community format=json` says why. When QuickAdd is not in that list, the check stops at once and says QuickAdd is not enabled. When it is, QuickAdd is still loading or too old to answer, so the extension keeps polling and leaves Obsidian in the background.
-- **Both answer.** The run goes ahead with the choices that `quickadd:list` returned.
+- **Both answer.** The run goes ahead with the choices that `quickadd:list` returned. If QuickAdd answers with an error of its own, the check ends with that error.
 
 The check does not look for a particular choice. A Quicklink whose choice was deleted finds the vault ready, says the choice is gone, and offers **Show All Choices**.
 

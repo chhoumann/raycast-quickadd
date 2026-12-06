@@ -8,7 +8,7 @@
 - When QuickAdd is still loading in an open vault, the extension waits for it without bringing Obsidian to the front.
 - Error screens have Try Again (⌘R), Open Obsidian (⌘O), and Open Extension Preferences.
 - Reload Choices (⌘R) fetches the choice list again.
-- The current-note picker shows why notes did not load and lets you try again.
+- The current-note picker shows why notes did not load, and Reload Notes (⌘R) fetches them again.
 
 ## [Field descriptions] - 2026-10-13
 
