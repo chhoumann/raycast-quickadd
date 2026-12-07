@@ -19,9 +19,14 @@ export function vaultAt(path: string): Vault {
   return { path: trimmed, name: basename(trimmed) };
 }
 
+export const OBSIDIAN_MISSING =
+  "Obsidian has not been set up on this Mac. Install Obsidian, open your vault in it, and enable QuickAdd.";
+
+/** Obsidian's vault list, or undefined when Obsidian has never run here. */
 export function readRegistry(
   file = join(homedir(), "Library/Application Support/obsidian/obsidian.json"),
-): Registry {
+): Registry | undefined {
+  if (!existsSync(file)) return undefined;
   const raw = JSON.parse(readFileSync(file, "utf8")) as {
     cli?: boolean;
     vaults?: Record<string, { path: string; open?: boolean }>;
@@ -60,12 +65,19 @@ export function sameNameConflict(vault: Vault, registry: Registry): boolean {
   );
 }
 
+export const NO_QUICKADD_VAULT =
+  "No vault has QuickAdd enabled. Install QuickAdd in Obsidian under Settings → Community plugins.";
+
 export function chooseVault(
   preferredPath: string | undefined,
   registry: Registry,
-): { kind: "vault"; vault: Vault } | { kind: "pick"; vaults: Vault[] } {
+):
+  | { kind: "vault"; vault: Vault }
+  | { kind: "pick"; vaults: Vault[] }
+  | { kind: "none" } {
   if (preferredPath) return { kind: "vault", vault: vaultAt(preferredPath) };
   const vaults = vaultsWithQuickAdd(registry);
+  if (vaults.length === 0) return { kind: "none" };
   return vaults.length === 1
     ? { kind: "vault", vault: vaults[0] }
     : { kind: "pick", vaults };
@@ -87,9 +99,19 @@ export type Readiness =
 const POLL_MS = 500;
 const OPEN_TIMEOUT_MS = 20_000;
 
+/**
+ * The vault's choices, or how far it got: not answering as itself, answering
+ * without QuickAdd, or QuickAdd answering with an error of its own.
+ */
+type Probe = ChoiceSummary[] | "closed" | "silent" | { error: string };
+
+/**
+ * Makes sure commands sent to `vault.name` reach this vault and its QuickAdd.
+ * Obsidian addresses a vault by name, so the vault must answer with its own
+ * path before anything is asked of QuickAdd.
+ */
 export async function ensureVaultReady(
   vault: Vault,
-  choiceId: string | undefined,
   deps: ReadyDeps,
 ): Promise<Readiness> {
   if (!deps.registry.cliEnabled) {
@@ -113,35 +135,64 @@ export async function ensureVaultReady(
     };
   }
 
-  const servesVault = async () =>
-    vaultAt(
-      (await deps.runCli([`vault=${vault.name}`, "vault", "info=path"])).trim(),
-    ).path === vault.path;
-  const listedChoices = async () => {
+  const cli = (...args: string[]) =>
+    deps.runCli([`vault=${vault.name}`, ...args]);
+  const probe = async (): Promise<Probe> => {
+    const path = (await cli("vault", "info=path")).trim();
+    if (vaultAt(path).path !== vault.path) return "closed";
     try {
-      const { ok, choices = [] } = JSON.parse(
-        await deps.runCli([`vault=${vault.name}`, "quickadd:list"]),
-      ) as ListResponse;
-      const listed = !choiceId || choices.some(({ id }) => id === choiceId);
-      return ok === true && listed ? choices : undefined;
+      const list = JSON.parse(await cli("quickadd:list")) as ListResponse;
+      if (list.ok === true) return list.choices ?? [];
+      return { error: list.error ?? "no reason given" };
     } catch {
-      return undefined;
+      // Not JSON: Obsidian's "command not found", or nothing at all.
+      return "silent";
+    }
+  };
+  /** False only when Obsidian says so. No answer means the vault is still loading. */
+  const quickAddEnabled = async () => {
+    try {
+      const enabled = JSON.parse(
+        await cli("plugins:enabled", "filter=community", "format=json"),
+      ) as { id: string }[];
+      return enabled.some(({ id }) => id === "quickadd");
+    } catch {
+      return true;
     }
   };
 
-  const choices =
-    entry.open && (await servesVault()) && (await listedChoices());
-  if (choices) return { ok: true, opened: false, choices };
-
-  await deps.open(`obsidian://open?vault=${encodeURIComponent(vault.name)}`);
+  let opened = false;
+  let state: Probe = entry.open ? await probe() : "closed";
   const deadline = deps.now() + OPEN_TIMEOUT_MS;
-  while (deps.now() < deadline) {
+  for (;;) {
+    if (Array.isArray(state)) return { ok: true, opened, choices: state };
+    if (typeof state === "object") {
+      return {
+        ok: false,
+        message: `QuickAdd could not list the choices in ${vault.name}: ${state.error}`,
+      };
+    }
+    if (state === "silent" && !(await quickAddEnabled())) {
+      return {
+        ok: false,
+        message: `QuickAdd is not enabled in ${vault.name}. Turn it on in Obsidian under Settings → Community plugins.`,
+      };
+    }
+    if (state === "closed" && !opened) {
+      await deps.open(
+        `obsidian://open?vault=${encodeURIComponent(vault.name)}`,
+      );
+      opened = true;
+    }
+    if (deps.now() >= deadline) break;
     await deps.sleep(POLL_MS);
-    const choices = (await servesVault()) && (await listedChoices());
-    if (choices) return { ok: true, opened: true, choices };
+    state = await probe();
   }
   return {
     ok: false,
-    message: `Obsidian did not open ${vault.name} with QuickAdd ready within 20 seconds.`,
+    message:
+      state === "closed"
+        ? `Obsidian did not open ${vault.name} within 20 seconds. Open the vault in Obsidian, then try again.`
+        : `QuickAdd did not answer in ${vault.name} within 20 seconds. Update QuickAdd in Obsidian, then try again.`,
   };
 }

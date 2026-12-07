@@ -26,6 +26,7 @@ The CLI is two-way, first-party, and already shipped.
 A few CLI behaviors the client (`extension/src/lib/obsidianCli.ts`) normalizes:
 
 - The CLI exits `0` on plugin-level errors and prints `{ok:false, error}` on stdout; it exits non-zero on aborted runs but still prints that JSON envelope. Transport failures (`Vault not found.`, Obsidian not running) are plain text. The client parses JSON from both the success and failure paths and only throws for genuine transport errors.
+- The CLI's own failures, as Obsidian 1.13 prints them: `Vault not found.` for a name it does not know, `Error: Command "<name>" not found. It may require a plugin to be enabled.` for a command no plugin has registered, which is also what a vault answers while it loads, and `The CLI is unable to find Obsidian.` on stderr with exit code 1 when Obsidian is not running. The client rewords the last two, because the raw text names neither QuickAdd nor the vault. A command sent to a closed vault opens that vault, and the first answer is the "not found" one.
 - Choice enumeration goes through `quickadd:list`, never by reading `data.json`. The plugin owns flattening and runnability; duplicating that in the client would break on schema changes.
 
 ## Which vault
@@ -38,7 +39,15 @@ The CLI and `obsidian://` URIs address a vault by name, the basename of its fold
 
 The extension refuses a vault whose name another registered vault shares, because the CLI could reach the wrong one.
 
-Before it runs anything, `ensureVaultReady` checks that Obsidian serves the vault (`vault info=path` answers with its path). If not, it opens `obsidian://open?vault=<name>` once, which also starts Obsidian, and polls every 500 ms for up to 20 seconds until the vault answers and `quickadd:list` lists the choice. Opening a vault brings Obsidian to the front, so **Run QuickAdd Choice** then reopens itself through its own deeplink to bring Raycast back. A `relaunched` flag in that deeplink stops it from doing so twice.
+Before it runs anything, `ensureVaultReady` checks that the vault answers as itself: `vault=<name> vault info=path` must print the vault's own path. Only then does it ask QuickAdd for its choices with `quickadd:list`. That leaves three states:
+
+- **The vault does not answer as itself.** It is closed, still loading, or Obsidian is not running. The extension opens `obsidian://open?vault=<name>` once, which also starts Obsidian, and polls every 500 ms for up to 20 seconds. Opening a vault brings Obsidian to the front, so **Run QuickAdd Choice** then reopens itself through its own deeplink to bring Raycast back. A `relaunched` flag in that deeplink stops it from doing so twice.
+- **The vault answers, but `quickadd:list` does not.** `plugins:enabled filter=community format=json` says why. When QuickAdd is not in that list, the check stops at once and says QuickAdd is not enabled. When it is, QuickAdd is still loading or too old to answer, so the extension keeps polling and leaves Obsidian in the background.
+- **Both answer.** The run goes ahead with the choices that `quickadd:list` returned. If QuickAdd answers with an error of its own, the check ends with that error.
+
+The check does not look for a particular choice. A Quicklink whose choice was deleted finds the vault ready, says the choice is gone, and offers **Show All Choices**.
+
+A failed check reaches the user as one sentence that says what to change, with **Try Again** (⌘R), **Open Obsidian** (⌘O), and **Open Extension Preferences**. Each retry rereads Obsidian's vault list. **Reload Choices** (⌘R) on the list runs the check again, which is how the list picks up a choice added while it was open.
 
 ## Per-choice flow: one interactive run
 
@@ -48,7 +57,7 @@ Before it runs anything, `ensureVaultReady` checks that Obsidian serves the vaul
 4. Each prompt renders as a native control, and the answer goes back through `/reply`. QuickAdd collects a choice's declared inputs first, as one `form` prompt. Prompts that a macro script raises later arrive one at a time.
 5. The `done` event names the file and its `effect`, so the finish message reads "Created <file>" or "Added to <file>" and offers **Open in Obsidian**. Without a created or changed file it reads "Ran <choice>".
 
-Without `current=`, QuickAdd takes the current note from Obsidian's active tab, which from Raycast is whatever tab happens to be open, so every run sends `current=`: the pick, or `none` when the choice does not ask. A pinned Quicklink asks for the note the same way. `ensureVaultReady` returns the choices it listed, so the list and the Quicklink view decide from a fresh `currentNote`, never a cached one. A `current` in the launch context skips the picker, and the relaunch after opening a closed vault keeps it. **Run in Obsidian** passes no `current=`, because there the active tab is the user's. The capture commands cannot ask: a `required` choice fails with a message that points to **Run QuickAdd Choice**, and an `optional` one runs with `current=none`.
+Without `current=`, QuickAdd takes the current note from Obsidian's active tab, which from Raycast is whatever tab happens to be open, so every run sends `current=`: the pick, or `none` when the choice does not ask. A pinned Quicklink asks for the note the same way. `ensureVaultReady` returns the choices it listed, so the list and the Quicklink view decide from a fresh `currentNote`, never a cached one. **Run in Obsidian** passes no `current=`, because there the active tab is the user's. The capture commands cannot ask: a `required` choice fails with a message that points to **Run QuickAdd Choice**, and an `optional` one runs with `current=none`.
 
 A pinned Quicklink opens the run's view at once instead of waiting on the list. A Quicklink pinned with an argument carries it as `value` in the launch context, and the run starts with `vars={"value": ...}`. Its link puts Raycast's `{argument | json-stringify}` placeholder in the URL-encoded context JSON; Raycast percent-encodes the quoted text, so the context still parses (`extension/src/lib/quicklink.ts`). When the view has waited three seconds with no prompt, it says QuickAdd may be asking something inside Obsidian (a Templater prompt, for example) and offers **Open Obsidian** (⌘O).
 

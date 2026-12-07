@@ -1,4 +1,4 @@
-import { ObsidianCliError, invoke } from "./obsidianCli";
+import { CommandMissingError, ObsidianCliError, invoke } from "./obsidianCli";
 import type { Vault } from "./vaults";
 
 export type LinkItem = { text: string; path: string; alias?: string };
@@ -17,10 +17,7 @@ async function suggest<T>(vault: Vault, kind: "links" | "tags"): Promise<T[]> {
       kind,
     });
   } catch (error) {
-    if (
-      error instanceof ObsidianCliError &&
-      error.message.includes('Command "quickadd:suggest" not found')
-    ) {
+    if (error instanceof CommandMissingError) {
       throw new ObsidianCliError(
         "Link and tag completion needs QuickAdd 2.31 or later.",
       );

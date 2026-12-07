@@ -7,6 +7,7 @@ import type { CurrentNote } from "./current-note";
 import type { InteractiveSession } from "./interactive";
 import type { ChoiceRef, InteractiveResponse, RunResponse } from "./types";
 import {
+  OBSIDIAN_MISSING,
   type Readiness,
   type Registry,
   type Vault,
@@ -24,6 +25,22 @@ const CLI_CANDIDATES = [
 
 /** Raised for transport-level failures (CLI missing, Obsidian/vault unreachable). */
 export class ObsidianCliError extends Error {}
+
+/** The vault answered but has no such command: QuickAdd is off, still loading, or too old for it. */
+export class CommandMissingError extends ObsidianCliError {}
+
+/** Turns the CLI's own plain-text failures into something a user can act on. */
+function transportError(vault: Vault, output: string): ObsidianCliError {
+  if (output.includes("unable to find Obsidian")) {
+    return new ObsidianCliError("Obsidian is not running.");
+  }
+  if (/^Error: Command "[^"]+" not found/.test(output)) {
+    return new CommandMissingError(
+      `QuickAdd did not answer in ${vault.name}. It may still be loading, or it may need an update.`,
+    );
+  }
+  return new ObsidianCliError(output);
+}
 
 export function resolveCliPath(): string {
   const { cliPath } = getPreferenceValues<Preferences>();
@@ -44,10 +61,9 @@ export function resolveCliPath(): string {
 /**
  * Invoke an Obsidian CLI command and parse QuickAdd's JSON envelope.
  *
- * The CLI always exits 0. Plugin-level failures come back as JSON
- * `{ok:false, error}` (returned as-is for the caller to handle); transport
- * failures ("Vault not found.", Obsidian not running) are plain text and are
- * thrown as ObsidianCliError.
+ * Plugin-level failures come back as JSON `{ok:false, error}` (returned as-is
+ * for the caller to handle). Transport failures ("Vault not found.", Obsidian
+ * not running) are plain text and are thrown as ObsidianCliError.
  */
 export async function invoke<T extends { ok: boolean }>(
   vault: Vault,
@@ -63,37 +79,31 @@ export async function invoke<T extends { ok: boolean }>(
     args.push(value === "" ? key : `${key}=${value}`);
   }
 
-  let stdout: string;
+  let output: string;
   try {
-    ({ stdout } = await execFileAsync(cli, args, {
+    const { stdout } = await execFileAsync(cli, args, {
       timeout: 10 * 60 * 1000, // macros can run long (AI, network)
       maxBuffer: 16 * 1024 * 1024,
-    }));
+    });
+    output = stdout.trim();
   } catch (error) {
     // The CLI exits nonzero on aborted runs but still prints QuickAdd's JSON
-    // envelope (with the actionable error) on stdout. Prefer that over the
-    // generic exec error.
-    const failedStdout =
-      error && typeof error === "object" && "stdout" in error
-        ? String((error as { stdout: unknown }).stdout).trim()
-        : "";
-    if (failedStdout) {
-      try {
-        return JSON.parse(failedStdout) as T;
-      } catch {
-        throw new ObsidianCliError(failedStdout);
-      }
+    // envelope (with the actionable error) on stdout, and says on stderr when
+    // it cannot reach Obsidian.
+    const failed = error as { stdout?: string; stderr?: string };
+    output = failed.stdout?.trim() || failed.stderr?.trim() || "";
+    if (!output) {
+      throw new ObsidianCliError(
+        `Obsidian CLI failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-    throw new ObsidianCliError(
-      `Obsidian CLI failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
   }
 
-  const output = stdout.trim();
   try {
     return JSON.parse(output) as T;
   } catch {
-    throw new ObsidianCliError(
+    throw transportError(
+      vault,
       output || "Obsidian CLI returned no output. Is Obsidian running?",
     );
   }
@@ -101,13 +111,13 @@ export async function invoke<T extends { ok: boolean }>(
 
 export async function prepareVault(
   vault: Vault,
-  choiceId: string | undefined,
-  registry: Registry,
+  registry: Registry | undefined,
 ): Promise<Readiness> {
+  if (!registry) return { ok: false, message: OBSIDIAN_MISSING };
   // Callers render a failed Readiness; a rejection would leave them loading.
   try {
     const cli = resolveCliPath();
-    return await ensureVaultReady(vault, choiceId, {
+    return await ensureVaultReady(vault, {
       registry,
       open: async (url) => {
         await execFileAsync("open", ["-g", url]);

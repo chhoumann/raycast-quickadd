@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   type FieldSpec,
   fieldSpecFromForm,
@@ -8,6 +9,11 @@ import {
   readField,
 } from "../extension/src/lib/fields.ts";
 import type { PromptSpec, SessionEvent } from "../extension/src/lib/interactive.ts";
+import {
+  ensureVaultReady,
+  readRegistry,
+  vaultAt,
+} from "../extension/src/lib/vaults.ts";
 
 const VAULT = "e2e-vault";
 const VAULT_DIR = new URL("../e2e-vault/", import.meta.url);
@@ -200,6 +206,29 @@ for (const [id, path, expected, vars] of cases) {
   }
 }
 const checks: Array<[name: string, check: () => Promise<void>]> = [
+  [
+    "find the vault ready, by its path, without opening it",
+    async () => {
+      const registry = readRegistry();
+      if (!registry) throw new Error("Obsidian has no vault list");
+      const ready = await ensureVaultReady(
+        vaultAt(fileURLToPath(VAULT_DIR)),
+        {
+          registry,
+          open: async (url) => {
+            throw new Error(`asked to open ${url}`);
+          },
+          runCli: async (args) => execFileSync(CLI, args, { encoding: "utf8" }),
+          sleep: (ms) => sleep(ms),
+          now: Date.now,
+        },
+      );
+      if (!ready.ok) throw new Error(ready.message);
+      if (!ready.choices.some((choice) => choice.id === "e2e-text")) {
+        throw new Error("the ready vault did not list e2e-text");
+      }
+    },
+  ],
   [
     "list which choices use the current note",
     async () => {

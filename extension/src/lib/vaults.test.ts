@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ReadyDeps,
   type Registry,
+  chooseVault,
   ensureVaultReady,
   readRegistry,
   sameNameConflict,
@@ -43,7 +44,11 @@ describe("readRegistry", () => {
   it("treats a registry without the cli flag as CLI off", () => {
     const file = join(tempDir(), "obsidian.json");
     writeJson(file, { vaults: {} });
-    expect(readRegistry(file).cliEnabled).toBe(false);
+    expect(readRegistry(file)?.cliEnabled).toBe(false);
+  });
+
+  it("has no registry on a Mac where Obsidian never ran", () => {
+    expect(readRegistry(join(tempDir(), "obsidian.json"))).toBe(undefined);
   });
 });
 
@@ -97,17 +102,26 @@ describe("sameNameConflict", () => {
 describe("ensureVaultReady", () => {
   const vault = vaultAt("/Users/me/e2e-vault");
   const listed = { id: "e2e-text", name: "Capture text", currentNote: "none" };
+  // What Obsidian 1.13's CLI prints for a command no plugin has registered.
+  const notFound = (command: string) =>
+    `Error: Command "${command}" not found. It may require a plugin to be enabled.\n`;
 
+  /**
+   * An Obsidian that starts answering as the vault after `emptyAnswers` polls,
+   * and whose QuickAdd starts listing after `silentLists` more.
+   */
   function obsidian({
     open,
     cliEnabled = true,
     emptyAnswers = 0,
-    failedLists = 0,
+    silentLists = 0,
+    enabledPlugins = ["quickadd"],
   }: {
     open: boolean;
     cliEnabled?: boolean;
     emptyAnswers?: number;
-    failedLists?: number;
+    silentLists?: number;
+    enabledPlugins?: string[];
   }) {
     let clock = 0;
     let polls = 0;
@@ -123,8 +137,11 @@ describe("ensureVaultReady", () => {
           polls++;
           return polls > emptyAnswers ? `${vault.path}/\n` : "";
         }
+        if (command === "plugins:enabled") {
+          return JSON.stringify(enabledPlugins.map((id) => ({ id })));
+        }
         lists++;
-        if (lists <= failedLists) return "";
+        if (lists <= silentLists) return notFound(command);
         return JSON.stringify({ ok: true, choices: [listed] });
       },
       sleep: async (ms) => {
@@ -137,7 +154,7 @@ describe("ensureVaultReady", () => {
 
   it("opens nothing when Obsidian already serves the vault", async () => {
     const { deps, opened } = obsidian({ open: true });
-    await expect(ensureVaultReady(vault, "e2e-text", deps)).resolves.toEqual({
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
       ok: true,
       opened: false,
       choices: [listed],
@@ -145,14 +162,15 @@ describe("ensureVaultReady", () => {
     expect(opened).toEqual([]);
   });
 
-  it("waits for QuickAdd in an open vault that does not list choices yet", async () => {
-    const { deps, opened } = obsidian({ open: true, failedLists: 2 });
-    await expect(ensureVaultReady(vault, "e2e-text", deps)).resolves.toEqual({
+  it("waits for QuickAdd to load in an open vault without bringing Obsidian forward", async () => {
+    const { deps, opened, elapsed } = obsidian({ open: true, silentLists: 2 });
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
       ok: true,
-      opened: true,
+      opened: false,
       choices: [listed],
     });
-    expect(opened).toEqual(["obsidian://open?vault=e2e-vault"]);
+    expect(opened).toEqual([]);
+    expect(elapsed()).toBe(1000);
   });
 
   it("opens a closed vault once and waits until QuickAdd answers", async () => {
@@ -160,7 +178,7 @@ describe("ensureVaultReady", () => {
       open: false,
       emptyAnswers: 3,
     });
-    await expect(ensureVaultReady(vault, "e2e-text", deps)).resolves.toEqual({
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
       ok: true,
       opened: true,
       choices: [listed],
@@ -169,24 +187,89 @@ describe("ensureVaultReady", () => {
     expect(elapsed()).toBe(2000);
   });
 
-  it("waits for the choice to be listed", async () => {
-    const { deps } = obsidian({ open: false });
-    await expect(ensureVaultReady(vault, "e2e-missing", deps)).resolves.toEqual(
-      {
-        ok: false,
-        message:
-          "Obsidian did not open e2e-vault with QuickAdd ready within 20 seconds.",
-      },
-    );
+  it("does not trust another vault that answers to the same name", async () => {
+    const { deps } = obsidian({ open: true });
+    const runCli = deps.runCli;
+    deps.runCli = async (args) =>
+      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args);
+    const result = await ensureVaultReady(vault, deps);
+    expect(result).toEqual({
+      ok: false,
+      message:
+        "Obsidian did not open e2e-vault within 20 seconds. Open the vault in Obsidian, then try again.",
+    });
   });
 
-  it("gives up after 20 seconds", async () => {
+  it("says at once that QuickAdd is off in a vault that answers without it", async () => {
+    const { deps, opened, elapsed } = obsidian({
+      open: true,
+      silentLists: Infinity,
+      enabledPlugins: ["dataview"],
+    });
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+      ok: false,
+      message:
+        "QuickAdd is not enabled in e2e-vault. Turn it on in Obsidian under Settings → Community plugins.",
+    });
+    expect(opened).toEqual([]);
+    expect(elapsed()).toBe(0);
+  });
+
+  it("says QuickAdd is off once a vault it had to open answers without it", async () => {
+    const { deps, opened } = obsidian({
+      open: false,
+      emptyAnswers: 2,
+      silentLists: Infinity,
+      enabledPlugins: [],
+    });
+    const result = await ensureVaultReady(vault, deps);
+    expect(result).toEqual({
+      ok: false,
+      message: expect.stringContaining("QuickAdd is not enabled in e2e-vault"),
+    });
+    expect(opened).toHaveLength(1);
+  });
+
+  it("passes on QuickAdd's own error instead of waiting for a better answer", async () => {
+    const { deps, opened, elapsed } = obsidian({ open: true });
+    const runCli = deps.runCli;
+    deps.runCli = async (args) =>
+      args[1] === "quickadd:list"
+        ? '{"command":"quickadd:list","ok":false,"error":"settings are unreadable"}'
+        : runCli(args);
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+      ok: false,
+      message:
+        "QuickAdd could not list the choices in e2e-vault: settings are unreadable",
+    });
+    expect(opened).toEqual([]);
+    expect(elapsed()).toBe(0);
+  });
+
+  it("blames QuickAdd, not Obsidian, when an enabled QuickAdd never answers", async () => {
+    const { deps, opened, elapsed } = obsidian({
+      open: true,
+      silentLists: Infinity,
+    });
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+      ok: false,
+      message:
+        "QuickAdd did not answer in e2e-vault within 20 seconds. Update QuickAdd in Obsidian, then try again.",
+    });
+    expect(opened).toEqual([]);
+    expect(elapsed()).toBe(20_000);
+  });
+
+  it("gives up on a vault that never opens after 20 seconds", async () => {
     const { deps, opened, elapsed } = obsidian({
       open: false,
       emptyAnswers: Infinity,
     });
-    const result = await ensureVaultReady(vault, undefined, deps);
-    expect(result.ok).toBe(false);
+    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+      ok: false,
+      message:
+        "Obsidian did not open e2e-vault within 20 seconds. Open the vault in Obsidian, then try again.",
+    });
     expect(opened).toHaveLength(1);
     expect(elapsed()).toBe(20_000);
   });
@@ -194,7 +277,7 @@ describe("ensureVaultReady", () => {
   it("refuses a vault that shares its name with another vault", async () => {
     const { deps, opened } = obsidian({ open: false });
     deps.registry.vaults.push({ path: "/elsewhere/e2e-vault", open: true });
-    const result = await ensureVaultReady(vault, undefined, deps);
+    const result = await ensureVaultReady(vault, deps);
     expect(result).toEqual({
       ok: false,
       message: expect.stringContaining("Another vault is also named e2e-vault"),
@@ -204,11 +287,37 @@ describe("ensureVaultReady", () => {
 
   it("asks for the CLI to be turned on before touching Obsidian", async () => {
     const { deps, opened } = obsidian({ open: false, cliEnabled: false });
-    const result = await ensureVaultReady(vault, undefined, deps);
+    const result = await ensureVaultReady(vault, deps);
     expect(result).toEqual({
       ok: false,
       message: expect.stringContaining("Command line interface"),
     });
     expect(opened).toEqual([]);
+  });
+
+  it("refuses a folder Obsidian has not registered", async () => {
+    const { deps, opened } = obsidian({ open: true });
+    const result = await ensureVaultReady(vaultAt("/Users/me/other"), deps);
+    expect(result).toEqual({
+      ok: false,
+      message:
+        "Obsidian does not know /Users/me/other. Open it once with Open folder as vault.",
+    });
+    expect(opened).toEqual([]);
+  });
+});
+
+describe("chooseVault", () => {
+  const registry: Registry = { cliEnabled: true, vaults: [] };
+
+  it("takes the preferred vault without asking whether QuickAdd is in it", () => {
+    expect(chooseVault("/Users/me/notes/", registry)).toEqual({
+      kind: "vault",
+      vault: { path: "/Users/me/notes", name: "notes" },
+    });
+  });
+
+  it("has nothing to offer when no registered vault has QuickAdd", () => {
+    expect(chooseVault(undefined, registry)).toEqual({ kind: "none" });
   });
 });
