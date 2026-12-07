@@ -12,7 +12,7 @@
     {
       "name": "run-choice",
       "title": "Run QuickAdd Choice",
-      "description": "Browse and run any QuickAdd choice, filling its inputs in Raycast.",
+      "description": "Browse and run any QuickAdd choice, filling its inputs in Raycast. Pin a choice as a Quicklink to give it its own hotkey.",
       "keywords": ["obsidian", "capture", "note", "template", "macro"],
       "mode": "view"
     },

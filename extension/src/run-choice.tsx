@@ -2,7 +2,6 @@ import {
   Action,
   ActionPanel,
   Color,
-  Form,
   Icon,
   Keyboard,
   type LaunchProps,
@@ -37,7 +36,11 @@ import {
 } from "./lib/current-note";
 import { choiceIcon } from "./lib/format";
 import { quicklinkWithArgument } from "./lib/quicklink";
-import { STALL_MS, InteractiveSessionView } from "./interactive-session";
+import {
+  STALL_MS,
+  InteractiveSessionView,
+  runningChrome,
+} from "./interactive-session";
 import {
   type DoneResult,
   type InteractiveSession,
@@ -54,6 +57,7 @@ import {
   chooseVault,
   readRegistry,
   sameNameConflict,
+  vaultsWithQuickAdd,
 } from "./lib/vaults";
 
 interface RunChoiceContext {
@@ -256,7 +260,7 @@ function Gate({
     return (
       <List
         isLoading
-        searchBarPlaceholder={choiceId ? undefined : SEARCH_CHOICES}
+        searchBarPlaceholder={choiceId ? "Running..." : SEARCH_CHOICES}
       />
     );
   }
@@ -335,6 +339,28 @@ function ChoiceList({
     .slice(0, 5);
   const sections = groupByParent(runnable);
 
+  const [switchable] = useState(() => {
+    const registry = readRegistry();
+    return registry && { registry, vaults: vaultsWithQuickAdd(registry) };
+  });
+  const listActions = (
+    <ActionPanel.Section>
+      {switchable && switchable.vaults.length > 1 && (
+        <Action.Push
+          title="Switch Vault"
+          icon={Icon.Switch}
+          target={<VaultPicker {...switchable} />}
+        />
+      )}
+      <Action
+        title="Reload Choices"
+        icon={Icon.ArrowClockwise}
+        shortcut={Keyboard.Shortcut.Common.Refresh}
+        onAction={onReload}
+      />
+    </ActionPanel.Section>
+  );
+
   return (
     <List searchBarPlaceholder={SEARCH_CHOICES}>
       <List.EmptyView
@@ -344,11 +370,7 @@ function ChoiceList({
             ? "Add a choice in QuickAdd's settings in Obsidian, then reload."
             : undefined
         }
-        actions={
-          <ActionPanel>
-            <ReloadAction onReload={onReload} />
-          </ActionPanel>
-        }
+        actions={<ActionPanel>{listActions}</ActionPanel>}
       />
       <List.Section title="Recent">
         {recent.map((choice) => (
@@ -357,7 +379,7 @@ function ChoiceList({
             vault={vault}
             choice={choice}
             onRun={visit}
-            onReload={onReload}
+            listActions={listActions}
           />
         ))}
       </List.Section>
@@ -369,7 +391,7 @@ function ChoiceList({
               vault={vault}
               choice={choice}
               onRun={visit}
-              onReload={onReload}
+              listActions={listActions}
             />
           ))}
         </List.Section>
@@ -459,18 +481,7 @@ function DirectChoice({
       />
     );
   }
-  return <Form isLoading />;
-}
-
-function ReloadAction({ onReload }: { onReload: () => void }) {
-  return (
-    <Action
-      title="Reload Choices"
-      icon={Icon.ArrowClockwise}
-      shortcut={Keyboard.Shortcut.Common.Refresh}
-      onAction={onReload}
-    />
-  );
+  return <List isLoading {...runningChrome(choice.name)} />;
 }
 
 /** Group runnable choices by their Multi folder path (root-level first). */
@@ -495,12 +506,13 @@ function ChoiceItem({
   vault,
   choice,
   onRun,
-  onReload,
+  listActions,
 }: {
   vault: Vault;
   choice: ChoiceSummary;
   onRun: (choice: ChoiceSummary) => void;
-  onReload: () => void;
+  /** Actions that belong to the list, not to this choice. */
+  listActions: ReactNode;
 }) {
   const { push, pop } = useNavigation();
 
@@ -569,7 +581,8 @@ function ChoiceItem({
   if (choice.command) {
     accessories.push({
       icon: Icon.Bolt,
-      tooltip: "Marked as a command in QuickAdd - pin it as a Quicklink",
+      tooltip:
+        "A command in QuickAdd. Pin it as a Quicklink to give it a hotkey in Raycast.",
     });
   }
   accessories.push({ tag: choice.type });
@@ -634,7 +647,7 @@ function ChoiceItem({
             icon={Icon.Link}
             content={deeplink}
           />
-          <ReloadAction onReload={onReload} />
+          {listActions}
         </ActionPanel>
       }
     />

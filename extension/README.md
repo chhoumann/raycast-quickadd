@@ -36,9 +36,16 @@ Three commands send text to a capture choice you name in their preferences and n
 
 A choice that links to the current note or reads from it asks which note that is before it runs, from a searchable list of your notes. When the choice can do without one, **No current note** comes first. The run never falls back to whatever tab is open in Obsidian. The capture commands cannot ask, so a capture choice that needs a current note runs only from **Run QuickAdd Choice**.
 
-### Pin a choice, or run it in Obsidian
+### Give a choice its own hotkey
 
-Every choice has two pin actions. **Pin as Quicklink** makes the choice searchable from Raycast's root, where you can give it a hotkey. **Pin as Quicklink with Argument** makes a Quicklink that takes text inline: type its name, press Tab, type the text, press Enter, and the text runs as the choice's `{{VALUE}}`. **Run in Obsidian** (⌘↵) runs the choice with QuickAdd's own modals when you want them.
+Raycast gives hotkeys to commands and Quicklinks, and your choices are neither until you pin them. To put a choice on a hotkey:
+
+1. In **Run QuickAdd Choice**, select the choice, press ⌘K, and pick **Pin as Quicklink**. Raycast opens its Create Quicklink form already filled in. Press ⌘↵.
+2. In Raycast's settings, find the Quicklink by the choice's name and click **Add Hotkey** in its row.
+
+The hotkey opens the choice's form with no list in between, and a choice that asks nothing runs and says what it did. A Quicklink remembers the vault it was pinned in. It runs there whatever the **Vault** preference says, and opens that vault first when it is closed. With QuickAdd in several vaults, **Switch Vault** in the list's actions shows another vault's choices, so you can pin from each of them.
+
+**Pin as Quicklink with Argument** makes a Quicklink that takes text inline: type its name, press Tab, type the text, press Enter, and the text runs as the choice's `{{VALUE}}`. **Copy Deeplink** copies the same link as a `raycast://` URL, for tools outside Raycast such as Karabiner-Elements, BetterTouchTool, or a Stream Deck. **Run in Obsidian** (⌘↵) runs the choice with QuickAdd's own modals when you want them.
 
 ![The action panel on a choice: Run, Run in Obsidian, Pin as Quicklink, Pin as Quicklink with Argument, Copy Deeplink](media/actions.jpg)
 
@@ -88,10 +95,10 @@ Each time a command opens, the extension checks that the vault it reaches is the
 
 ## Tips
 
-- Give **Quick Capture**, **Capture Selection**, and your pinned Quicklinks hotkeys in Raycast. A pinned Quicklink with an argument then captures from anywhere in two keystrokes and a line of text.
+- Give **Quick Capture** and **Capture Selection** hotkeys too. They are commands, so **Add Hotkey** is in their own rows in Raycast's settings. A pinned Quicklink with an argument captures from anywhere in two keystrokes and a line of text.
 - A Quicklink with an argument only fills a plain `{{VALUE}}`. Other prompts in the same choice still open in Raycast. A choice without a plain `{{VALUE}}` ignores the text.
 - For a big text area, declare the value as multi-line in QuickAdd: `{{VALUE:Entry|type:multiline}}`, or a macro user script whose `quickadd.inputs` entry has `type: "textarea"`. The form renders what the vault describes.
-- A lightning bolt next to a choice means you added it as a command in QuickAdd. Those are good candidates to pin.
+- A lightning bolt next to a choice means you added it as a command in QuickAdd. Those are good candidates for a hotkey.
 
 ![The Journal form with a multi-line Entry text area holding two paragraphs and a link to Sofia Almeida](media/multiline.jpg)
 
