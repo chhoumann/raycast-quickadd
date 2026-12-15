@@ -101,10 +101,10 @@
     "@raycast/eslint-config": "^2.2.0",
     "@types/node": "22.19.17",
     "@types/react": "19.0.10",
-    "eslint": "^10.15.0",
-    "prettier": "^3.10.1",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "dev": "ray develop",
