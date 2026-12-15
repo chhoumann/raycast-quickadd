@@ -17,3 +17,17 @@ export function quicklinkWithArgument(
   const head = JSON.stringify(context).slice(0, -1);
   return `${commandLink}?context=${encodeURIComponent(`${head},"value":`)}${ARGUMENT_PLACEHOLDER}${encodeURIComponent("}")}`;
 }
+
+export function commandLink(
+  {
+    ownerOrAuthorName,
+    extensionName,
+  }: { ownerOrAuthorName: string; extensionName: string },
+  scheme = process.env.RAYCAST_SCHEME,
+): string {
+  return `${scheme || "raycast"}://extensions/${ownerOrAuthorName}/${extensionName}/run-choice`;
+}
+
+export function withContext(command: string, context: object): string {
+  return `${command}?context=${encodeURIComponent(JSON.stringify(context))}`;
+}

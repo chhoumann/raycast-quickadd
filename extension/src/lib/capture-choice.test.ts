@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { resolveCaptureChoice } from "./capture-choice";
-import type { ChoiceSummary } from "./types";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { resolveCaptureChoice } from "./capture-choice.ts";
+import type { ChoiceSummary } from "./types.ts";
 
 const choice = (
   id: string,
@@ -17,32 +18,35 @@ const choice = (
 
 describe("resolveCaptureChoice", () => {
   it("returns the one choice with that name", () => {
-    expect(
+    assert.equal(
       resolveCaptureChoice(
         [choice("a", "Inbox"), choice("b", "Journal")],
         "Inbox",
       ).id,
-    ).toBe("a");
+      "a",
+    );
   });
 
   it("prefers the Capture when a Template shares the name", () => {
     const choices = [choice("t", "Inbox", "Template"), choice("c", "Inbox")];
-    expect(resolveCaptureChoice(choices, "Inbox").id).toBe("c");
+    assert.equal(resolveCaptureChoice(choices, "Inbox").id, "c");
   });
 
   it("refuses two Captures with the same name instead of guessing", () => {
     const choices = [choice("x", "Inbox"), choice("y", "Inbox")];
-    expect(() => resolveCaptureChoice(choices, "Inbox")).toThrow(/Several/);
+    assert.throws(() => resolveCaptureChoice(choices, "Inbox"), {
+      message: /Several/,
+    });
   });
 
   it("names the missing choice", () => {
-    expect(() => resolveCaptureChoice([choice("a", "Inbox")], "Nope")).toThrow(
-      /"Nope"/,
-    );
+    assert.throws(() => resolveCaptureChoice([choice("a", "Inbox")], "Nope"), {
+      message: /"Nope"/,
+    });
   });
 
   it("ignores a Multi folder that shares the name", () => {
     const choices = [choice("m", "Inbox", "Multi"), choice("c", "Inbox")];
-    expect(resolveCaptureChoice(choices, "Inbox").id).toBe("c");
+    assert.equal(resolveCaptureChoice(choices, "Inbox").id, "c");
   });
 });

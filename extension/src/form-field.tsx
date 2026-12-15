@@ -1,14 +1,14 @@
 import { Form, useNavigation } from "@raycast/api";
 import { useRef, useState } from "react";
-import { LinkPicker, TagPicker } from "./completion-pickers";
+import { LinkPicker, TagPicker } from "./completion-pickers.tsx";
 import {
   insertLink,
   insertTag,
   linkTriggerAt,
   tagTriggerAt,
-} from "./lib/completion";
-import type { FieldSpec } from "./lib/fields";
-import type { Vault } from "./lib/vaults";
+} from "./lib/completion.ts";
+import type { FieldSpec } from "./lib/fields.ts";
+import type { Vault } from "./lib/vaults.ts";
 
 export function customItemId(id: string): string {
   return `${id}-custom`;

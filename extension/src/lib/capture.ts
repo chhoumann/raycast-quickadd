@@ -1,15 +1,14 @@
 import { Toast, getPreferenceValues, showToast } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
-import { doneMessage } from "./interactive";
-import { prepareVault, runChoice } from "./obsidianCli";
-import { resolveCaptureChoice } from "./capture-choice";
-import { headlessCurrentNote } from "./current-note";
+import { doneMessage } from "./interactive.ts";
+import { prepareVault, runChoice } from "./obsidian.ts";
+import { resolveCaptureChoice } from "./capture-choice.ts";
+import { headlessCurrentNote } from "./current-note.ts";
 import {
   NO_QUICKADD_VAULT,
   OBSIDIAN_MISSING,
   chooseVault,
   readRegistry,
-} from "./vaults";
+} from "./vaults.ts";
 
 export interface CaptureContext {
   vaultPath?: string;
@@ -29,6 +28,7 @@ export async function capture(
   try {
     const registry = readRegistry();
     if (!registry) throw new Error(OBSIDIAN_MISSING);
+    if ("error" in registry) throw new Error(registry.error);
     const chosen = chooseVault(contextVaultPath ?? vaultPath, registry);
     if (chosen.kind === "none") throw new Error(NO_QUICKADD_VAULT);
     if (chosen.kind === "pick") {
@@ -50,6 +50,10 @@ export async function capture(
     toast.title = doneMessage(choice.name, result);
   } catch (error) {
     await toast.hide();
-    await showFailureToast(error, { title: "Could not capture" });
+    await showToast({
+      style: Toast.Style.Failure,
+      title: "Could not capture",
+      message: error instanceof Error ? error.message : undefined,
+    });
   }
 }

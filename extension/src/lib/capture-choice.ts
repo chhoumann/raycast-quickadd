@@ -1,4 +1,4 @@
-import type { ChoiceSummary } from "./types";
+import type { ChoiceSummary } from "./types.ts";
 
 /**
  * The capture preference stores a name, but QuickAdd runs choices by id and

@@ -1,12 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ChoiceEffect } from "./types";
+import type { ChoiceEffect } from "./types.ts";
 
-export interface SuggesterItem {
+interface SuggesterItem {
   title: string;
   value: string;
 }
 
-export interface CheckboxItem {
+interface CheckboxItem {
   title: string;
   value: string;
   checked: boolean;
@@ -107,7 +107,7 @@ export type SessionEvent =
   | { kind: "error"; error: string }
   | { kind: "idle" };
 
-export type RunEvent = Exclude<SessionEvent, { kind: "idle" }>;
+type RunEvent = Exclude<SessionEvent, { kind: "idle" }>;
 
 type WireEvent =
   | Exclude<SessionEvent, { kind: "prompt" }>
@@ -138,7 +138,7 @@ export type SessionEnd = Extract<SessionState, { state: "done" | "cancelled" }>;
 /** How a caller that started polling hands the run to the session view. */
 export type Handoff =
   | { kind: "prompt"; pending: PendingPrompt }
-  | { kind: "poll"; next: Promise<RunEvent>; polls: AbortController };
+  | { kind: "poll"; next: Promise<RunEvent> };
 
 export function initialState(handoff?: Handoff): SessionState {
   return handoff?.kind === "prompt"
@@ -165,10 +165,28 @@ function url(s: InteractiveSession, path: string): string {
   return `http://${s.host}:${s.port}${path}?session=${encodeURIComponent(s.sessionId)}&token=${encodeURIComponent(s.token)}`;
 }
 
-export async function nextEvent(
-  s: InteractiveSession,
-  signal?: AbortSignal,
-): Promise<RunEvent> {
+/** Leaving the launching command cancels the run until the driver takes over.
+ * The CLI may still be starting when that happens. */
+export function trackSession(session: InteractiveSession, owner: AbortSignal) {
+  const polls = new AbortController();
+  const release = () => owner.removeEventListener("abort", cancel);
+  function cancel() {
+    if (polls.signal.aborted) return;
+    release();
+    polls.abort();
+    void abortSession(session).catch(() => {});
+  }
+  if (owner.aborted) cancel();
+  else owner.addEventListener("abort", cancel);
+  return { session, signal: polls.signal, release, cancel };
+}
+
+export type TrackedSession = ReturnType<typeof trackSession>;
+
+async function nextEvent({
+  session: s,
+  signal,
+}: TrackedSession): Promise<RunEvent> {
   for (;;) {
     const res = await fetch(url(s, "/poll"), { signal });
     if (!res.ok) {
@@ -192,13 +210,24 @@ export async function nextEvent(
 
 /** The run's end if it comes within `ms`, otherwise what to hand to the session view. */
 export async function firstEvent(
-  s: InteractiveSession,
+  run: TrackedSession,
   ms: number,
 ): Promise<Exclude<RunEvent, { kind: "prompt" }> | Handoff> {
-  const polls = new AbortController();
-  const next = nextEvent(s, polls.signal);
-  const event = await Promise.race([next, sleep(ms, undefined)]);
-  if (!event) return { kind: "poll", next, polls };
+  const next = nextEvent(run).then(
+    (event) => {
+      if (event.kind !== "prompt") run.release();
+      return event;
+    },
+    (error) => {
+      run.cancel();
+      throw error;
+    },
+  );
+  const event = await Promise.race([
+    next,
+    sleep(ms, undefined, { ref: false }),
+  ]);
+  if (!event) return { kind: "poll", next };
   if (event.kind !== "prompt") return event;
   const { requestId, prompt } = event;
   return { kind: "prompt", pending: { requestId, prompt } };
@@ -230,15 +259,14 @@ async function abortSession(s: InteractiveSession): Promise<void> {
 
 /** Polling continues while a prompt is open: it is the server's only sign that the client is still there. */
 export function driveSession(
-  session: InteractiveSession,
+  run: TrackedSession,
   {
     handoff,
     onChange,
   }: { handoff?: Handoff; onChange: (state: SessionState) => void },
 ): SessionDriver {
   let current = initialState(handoff);
-  const polls =
-    handoff?.kind === "poll" ? handoff.polls : new AbortController();
+  run.release();
   const isLive = () =>
     current.state === "connecting" ||
     current.state === "prompt" ||
@@ -252,8 +280,7 @@ export function driveSession(
     if (!isLive()) return;
     current = state;
     if (report) onChange(state);
-    polls.abort();
-    void abortSession(session).catch(() => {});
+    run.cancel();
   };
   // A poll or reply that threw leaves a run nobody can drive, so release its prompt.
   const fail = (error: unknown) =>
@@ -263,10 +290,7 @@ export function driveSession(
     });
 
   void (async () => {
-    let pending =
-      handoff?.kind === "poll"
-        ? handoff.next
-        : nextEvent(session, polls.signal);
+    let pending = handoff?.kind === "poll" ? handoff.next : nextEvent(run);
     for (;;) {
       const event = await pending;
       if (event.kind === "prompt") {
@@ -278,7 +302,7 @@ export function driveSession(
         enter({ state: "failed", message: event.error });
       }
       if (!isLive()) return;
-      pending = nextEvent(session, polls.signal);
+      pending = nextEvent(run);
     }
   })().catch(fail);
 
@@ -287,7 +311,7 @@ export function driveSession(
       if (current.state !== "prompt") return;
       const { requestId } = current.pending;
       enter({ state: "working" });
-      replyToPrompt(session, requestId, value).catch(fail);
+      replyToPrompt(run.session, requestId, value).catch(fail);
     },
     cancel: () => end({ state: "cancelled" }),
     cancelQuietly: () => end({ state: "cancelled" }, false),

@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { type TestContext, describe, it } from "node:test";
 import {
   type ReadyDeps,
   type Registry,
@@ -11,10 +12,12 @@ import {
   sameNameConflict,
   vaultAt,
   vaultsWithQuickAdd,
-} from "./vaults";
+} from "./vaults.ts";
 
-function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "quickadd-vaults-"));
+function tempDir(t: TestContext) {
+  const path = mkdtempSync(join(tmpdir(), "quickadd-vaults-"));
+  t.after(() => rmSync(path, { recursive: true }));
+  return path;
 }
 
 function writeJson(path: string, value: unknown) {
@@ -23,8 +26,19 @@ function writeJson(path: string, value: unknown) {
 }
 
 describe("readRegistry", () => {
-  it("reads the CLI switch and each vault's path and open state", () => {
-    const file = join(tempDir(), "obsidian.json");
+  for (const raw of ["{", "null", '{"vaults":{"bad":{"path":5}}}']) {
+    it(`reports an unreadable vault list for ${raw}`, (t) => {
+      const file = join(tempDir(t), "obsidian.json");
+      writeFileSync(file, raw);
+      assert.deepEqual(readRegistry(file), {
+        error:
+          "Could not read Obsidian’s vault list. Reopen Obsidian and try again.",
+      });
+    });
+  }
+
+  it("reads the CLI switch and each vault's path and open state", (t) => {
+    const file = join(tempDir(t), "obsidian.json");
     writeJson(file, {
       vaults: {
         a: { path: "/Users/me/notes/", ts: 1, open: true },
@@ -32,7 +46,7 @@ describe("readRegistry", () => {
       },
       cli: true,
     });
-    expect(readRegistry(file)).toEqual({
+    assert.deepEqual(readRegistry(file), {
       cliEnabled: true,
       vaults: [
         { path: "/Users/me/notes", open: true },
@@ -41,20 +55,20 @@ describe("readRegistry", () => {
     });
   });
 
-  it("treats a registry without the cli flag as CLI off", () => {
-    const file = join(tempDir(), "obsidian.json");
+  it("treats a registry without the cli flag as CLI off", (t) => {
+    const file = join(tempDir(t), "obsidian.json");
     writeJson(file, { vaults: {} });
-    expect(readRegistry(file)?.cliEnabled).toBe(false);
+    assert.deepEqual(readRegistry(file), { cliEnabled: false, vaults: [] });
   });
 
-  it("has no registry on a Mac where Obsidian never ran", () => {
-    expect(readRegistry(join(tempDir(), "obsidian.json"))).toBe(undefined);
+  it("has no registry on a Mac where Obsidian never ran", (t) => {
+    assert.equal(readRegistry(join(tempDir(t), "obsidian.json")), undefined);
   });
 });
 
 describe("vaultsWithQuickAdd", () => {
-  it("keeps only vaults where QuickAdd is installed and enabled", () => {
-    const root = tempDir();
+  it("keeps only vaults where QuickAdd is installed and enabled", (t) => {
+    const root = tempDir(t);
     const vault = (name: string, installed: boolean, enabled: string[]) => {
       const path = join(root, name);
       mkdirSync(join(path, ".obsidian"), { recursive: true });
@@ -74,7 +88,7 @@ describe("vaultsWithQuickAdd", () => {
         vault("missing", false, ["quickadd"]),
       ],
     };
-    expect(vaultsWithQuickAdd(registry)).toEqual([
+    assert.deepEqual(vaultsWithQuickAdd(registry), [
       { path: join(root, "ready"), name: "ready" },
     ]);
   });
@@ -87,15 +101,17 @@ describe("sameNameConflict", () => {
   });
 
   it("flags a vault that shares its name with another registered vault", () => {
-    expect(
+    assert.equal(
       sameNameConflict(vaultAt("/a/notes"), registry("/a/notes", "/b/notes")),
-    ).toBe(true);
+      true,
+    );
   });
 
   it("allows a vault whose name is unique", () => {
-    expect(
+    assert.equal(
       sameNameConflict(vaultAt("/a/notes"), registry("/a/notes", "/b/work")),
-    ).toBe(false);
+      false,
+    );
   });
 });
 
@@ -152,25 +168,59 @@ describe("ensureVaultReady", () => {
     return { deps, opened, elapsed: () => clock };
   }
 
+  it("includes the first probe and plugin check in one 20 second deadline", async () => {
+    const { deps, elapsed } = obsidian({ open: true });
+    const budgets: number[] = [];
+    deps.runCli = async ([, command], timeout = 10_000) => {
+      budgets.push(timeout);
+      await deps.sleep(Math.min(9_000, timeout));
+      return command === "vault" ? vault.path : "";
+    };
+    const result = await ensureVaultReady(vault, deps);
+    assert.equal(elapsed(), 20_000, "readiness exceeded its deadline");
+    assert.deepEqual(budgets, [20_000, 11_000, 2_000]);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /QuickAdd did not answer/);
+  });
+  it("budgets open and truncates the final sleep without spawning another probe", async () => {
+    const { deps, elapsed } = obsidian({ open: true });
+    const budgets: number[] = [];
+    deps.runCli = async (_, timeout = 20_000) => {
+      budgets.push(timeout);
+      await deps.sleep(19_800);
+      return "";
+    };
+    deps.open = async (_, timeout = 20_000) => {
+      budgets.push(timeout);
+    };
+    await ensureVaultReady(vault, deps);
+    assert.equal(
+      elapsed(),
+      20_000,
+      "a final sleep or probe exceeded the deadline",
+    );
+    assert.deepEqual(budgets, [20_000, 200]);
+  });
+
   it("opens nothing when Obsidian already serves the vault", async () => {
     const { deps, opened } = obsidian({ open: true });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: true,
       opened: false,
       choices: [listed],
     });
-    expect(opened).toEqual([]);
+    assert.deepEqual(opened, []);
   });
 
   it("waits for QuickAdd to load in an open vault without bringing Obsidian forward", async () => {
     const { deps, opened, elapsed } = obsidian({ open: true, silentLists: 2 });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: true,
       opened: false,
       choices: [listed],
     });
-    expect(opened).toEqual([]);
-    expect(elapsed()).toBe(1000);
+    assert.deepEqual(opened, []);
+    assert.equal(elapsed(), 1000);
   });
 
   it("opens a closed vault once and waits until QuickAdd answers", async () => {
@@ -178,22 +228,22 @@ describe("ensureVaultReady", () => {
       open: false,
       emptyAnswers: 3,
     });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: true,
       opened: true,
       choices: [listed],
     });
-    expect(opened).toEqual(["obsidian://open?vault=e2e-vault"]);
-    expect(elapsed()).toBe(2000);
+    assert.deepEqual(opened, ["obsidian://open?vault=e2e-vault"]);
+    assert.equal(elapsed(), 2000);
   });
 
   it("does not trust another vault that answers to the same name", async () => {
     const { deps } = obsidian({ open: true });
     const runCli = deps.runCli;
-    deps.runCli = async (args) =>
-      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args);
+    deps.runCli = async (args, timeout) =>
+      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args, timeout);
     const result = await ensureVaultReady(vault, deps);
-    expect(result).toEqual({
+    assert.deepEqual(result, {
       ok: false,
       message:
         "Obsidian did not open e2e-vault within 20 seconds. Open the vault in Obsidian, then try again.",
@@ -206,13 +256,13 @@ describe("ensureVaultReady", () => {
       silentLists: Infinity,
       enabledPlugins: ["dataview"],
     });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:
         "QuickAdd is not enabled in e2e-vault. Turn it on in Obsidian under Settings → Community plugins.",
     });
-    expect(opened).toEqual([]);
-    expect(elapsed()).toBe(0);
+    assert.deepEqual(opened, []);
+    assert.equal(elapsed(), 0);
   });
 
   it("says QuickAdd is off once a vault it had to open answers without it", async () => {
@@ -223,27 +273,25 @@ describe("ensureVaultReady", () => {
       enabledPlugins: [],
     });
     const result = await ensureVaultReady(vault, deps);
-    expect(result).toEqual({
-      ok: false,
-      message: expect.stringContaining("QuickAdd is not enabled in e2e-vault"),
-    });
-    expect(opened).toHaveLength(1);
+    assert.equal(result.ok, false);
+    assert.ok(result.message.includes("QuickAdd is not enabled in e2e-vault"));
+    assert.equal(opened.length, 1);
   });
 
   it("passes on QuickAdd's own error instead of waiting for a better answer", async () => {
     const { deps, opened, elapsed } = obsidian({ open: true });
     const runCli = deps.runCli;
-    deps.runCli = async (args) =>
+    deps.runCli = async (args, timeout) =>
       args[1] === "quickadd:list"
         ? '{"command":"quickadd:list","ok":false,"error":"settings are unreadable"}'
-        : runCli(args);
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+        : runCli(args, timeout);
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:
         "QuickAdd could not list the choices in e2e-vault: settings are unreadable",
     });
-    expect(opened).toEqual([]);
-    expect(elapsed()).toBe(0);
+    assert.deepEqual(opened, []);
+    assert.equal(elapsed(), 0);
   });
 
   it("blames QuickAdd, not Obsidian, when an enabled QuickAdd never answers", async () => {
@@ -251,13 +299,13 @@ describe("ensureVaultReady", () => {
       open: true,
       silentLists: Infinity,
     });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:
         "QuickAdd did not answer in e2e-vault within 20 seconds. Update QuickAdd in Obsidian, then try again.",
     });
-    expect(opened).toEqual([]);
-    expect(elapsed()).toBe(20_000);
+    assert.deepEqual(opened, []);
+    assert.equal(elapsed(), 20_000);
   });
 
   it("gives up on a vault that never opens after 20 seconds", async () => {
@@ -265,45 +313,41 @@ describe("ensureVaultReady", () => {
       open: false,
       emptyAnswers: Infinity,
     });
-    await expect(ensureVaultReady(vault, deps)).resolves.toEqual({
+    assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:
         "Obsidian did not open e2e-vault within 20 seconds. Open the vault in Obsidian, then try again.",
     });
-    expect(opened).toHaveLength(1);
-    expect(elapsed()).toBe(20_000);
+    assert.equal(opened.length, 1);
+    assert.equal(elapsed(), 20_000);
   });
 
   it("refuses a vault that shares its name with another vault", async () => {
     const { deps, opened } = obsidian({ open: false });
     deps.registry.vaults.push({ path: "/elsewhere/e2e-vault", open: true });
     const result = await ensureVaultReady(vault, deps);
-    expect(result).toEqual({
-      ok: false,
-      message: expect.stringContaining("Another vault is also named e2e-vault"),
-    });
-    expect(opened).toEqual([]);
+    assert.equal(result.ok, false);
+    assert.ok(result.message.includes("Another vault is also named e2e-vault"));
+    assert.deepEqual(opened, []);
   });
 
   it("asks for the CLI to be turned on before touching Obsidian", async () => {
     const { deps, opened } = obsidian({ open: false, cliEnabled: false });
     const result = await ensureVaultReady(vault, deps);
-    expect(result).toEqual({
-      ok: false,
-      message: expect.stringContaining("Command line interface"),
-    });
-    expect(opened).toEqual([]);
+    assert.equal(result.ok, false);
+    assert.ok(result.message.includes("Command line interface"));
+    assert.deepEqual(opened, []);
   });
 
   it("refuses a folder Obsidian has not registered", async () => {
     const { deps, opened } = obsidian({ open: true });
     const result = await ensureVaultReady(vaultAt("/Users/me/other"), deps);
-    expect(result).toEqual({
+    assert.deepEqual(result, {
       ok: false,
       message:
         "Obsidian does not know /Users/me/other. Open it once with Open folder as vault.",
     });
-    expect(opened).toEqual([]);
+    assert.deepEqual(opened, []);
   });
 });
 
@@ -311,13 +355,13 @@ describe("chooseVault", () => {
   const registry: Registry = { cliEnabled: true, vaults: [] };
 
   it("takes the preferred vault without asking whether QuickAdd is in it", () => {
-    expect(chooseVault("/Users/me/notes/", registry)).toEqual({
+    assert.deepEqual(chooseVault("/Users/me/notes/", registry), {
       kind: "vault",
       vault: { path: "/Users/me/notes", name: "notes" },
     });
   });
 
   it("has nothing to offer when no registered vault has QuickAdd", () => {
-    expect(chooseVault(undefined, registry)).toEqual({ kind: "none" });
+    assert.deepEqual(chooseVault(undefined, registry), { kind: "none" });
   });
 });

@@ -1,82 +1,84 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import {
   insertLink,
   insertTag,
   linkTriggerAt,
   tagTriggerAt,
-} from "./completion";
+} from "./completion.ts";
 
 describe("linkTriggerAt", () => {
   it("finds a [[ typed at the end", () => {
-    expect(linkTriggerAt("see [", "see [[")).toBe(4);
+    assert.equal(linkTriggerAt("see [", "see [["), 4);
   });
 
   it("finds a [[ typed in the middle", () => {
-    expect(linkTriggerAt("ab", "a[[b")).toBe(1);
+    assert.equal(linkTriggerAt("ab", "a[[b"), 1);
   });
 
   it("finds a [[ that ends a paste in the middle", () => {
-    expect(linkTriggerAt("ab", "ax [[b")).toBe(3);
+    assert.equal(linkTriggerAt("ab", "ax [[b"), 3);
   });
 
   it("ignores a second [ that does not start a link", () => {
-    expect(linkTriggerAt("[x", "[x[")).toBeUndefined();
+    assert.equal(linkTriggerAt("[x", "[x["), undefined);
   });
 
   it("ignores a third [ after an open [[", () => {
-    expect(linkTriggerAt("[[", "[[[")).toBeUndefined();
+    assert.equal(linkTriggerAt("[[", "[[["), undefined);
   });
 
   it("ignores deletions", () => {
-    expect(linkTriggerAt("a[[b", "a[[")).toBeUndefined();
+    assert.equal(linkTriggerAt("a[[b", "a[["), undefined);
   });
 
   it("ignores an unchanged value", () => {
-    expect(linkTriggerAt("a[[", "a[[")).toBeUndefined();
+    assert.equal(linkTriggerAt("a[[", "a[["), undefined);
   });
 
   it("ignores a paste that replaces a selection", () => {
-    expect(linkTriggerAt("a x", "a [[")).toBeUndefined();
+    assert.equal(linkTriggerAt("a x", "a [["), undefined);
   });
 });
 
 describe("tagTriggerAt", () => {
   it("finds # at the start of the field", () => {
-    expect(tagTriggerAt("", "#")).toBe(0);
+    assert.equal(tagTriggerAt("", "#"), 0);
   });
 
   it("finds # after a space", () => {
-    expect(tagTriggerAt("note ", "note #")).toBe(5);
+    assert.equal(tagTriggerAt("note ", "note #"), 5);
   });
 
   it("ignores # in the middle of a word", () => {
-    expect(tagTriggerAt("note", "note#")).toBeUndefined();
+    assert.equal(tagTriggerAt("note", "note#"), undefined);
   });
 
   it("fires on a new line after an abandoned [[ on the line above", () => {
-    expect(tagTriggerAt("[[Plan\n", "[[Plan\n#")).toBe(7);
+    assert.equal(tagTriggerAt("[[Plan\n", "[[Plan\n#"), 7);
   });
 
   it("ignores # inside an open link", () => {
-    expect(tagTriggerAt("[[Plan ", "[[Plan #")).toBeUndefined();
+    assert.equal(tagTriggerAt("[[Plan ", "[[Plan #"), undefined);
   });
 
   it("finds # after a closed link", () => {
-    expect(tagTriggerAt("[[Plan]] ", "[[Plan]] #")).toBe(9);
+    assert.equal(tagTriggerAt("[[Plan]] ", "[[Plan]] #"), 9);
   });
 
   it("ignores a paste that ends in #", () => {
-    expect(tagTriggerAt("a ", "a b #")).toBeUndefined();
+    assert.equal(tagTriggerAt("a ", "a b #"), undefined);
   });
 
   it("ignores deletions", () => {
-    expect(tagTriggerAt("a #", "a ")).toBeUndefined();
+    assert.equal(tagTriggerAt("a #", "a "), undefined);
   });
 });
 
 describe("insertLink", () => {
   it("replaces the [[ with the link and keeps the text after it", () => {
-    expect(insertLink("a[[b c", 1, "Projects/Plan|Big Plan")).toBe(
+    assert.equal(
+      insertLink("a[[b c", 1, "Projects/Plan|Big Plan"),
       "a[[Projects/Plan|Big Plan]]b c",
     );
   });
@@ -84,11 +86,11 @@ describe("insertLink", () => {
 
 describe("insertTag", () => {
   it("replaces the # with the tag and keeps the text after it", () => {
-    expect(insertTag("a # c", 2, "work")).toBe("a #work c");
+    assert.equal(insertTag("a # c", 2, "work"), "a #work c");
   });
 
   it("adds a space so the next word does not join the tag", () => {
-    expect(insertTag("a #", 2, "work")).toBe("a #work ");
-    expect(insertTag("a #later", 2, "work")).toBe("a #work later");
+    assert.equal(insertTag("a #", 2, "work"), "a #work ");
+    assert.equal(insertTag("a #later", 2, "work"), "a #work later");
   });
 });

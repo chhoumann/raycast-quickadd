@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { ChoiceSummary, ListResponse } from "./types";
+import type { ChoiceSummary, ListResponse } from "./types.ts";
 
 /** `name` is what the CLI's `vault=` and `obsidian://` URIs address the vault by. */
 export interface Vault {
@@ -22,22 +22,40 @@ export function vaultAt(path: string): Vault {
 export const OBSIDIAN_MISSING =
   "Obsidian has not been set up on this Mac. Install Obsidian, open your vault in it, and enable QuickAdd.";
 
+export type RegistryResult = Registry | { error: string } | undefined;
+
 /** Obsidian's vault list, or undefined when Obsidian has never run here. */
 export function readRegistry(
   file = join(homedir(), "Library/Application Support/obsidian/obsidian.json"),
-): Registry | undefined {
-  if (!existsSync(file)) return undefined;
-  const raw = JSON.parse(readFileSync(file, "utf8")) as {
-    cli?: boolean;
-    vaults?: Record<string, { path: string; open?: boolean }>;
+): RegistryResult {
+  const unreadable = {
+    error:
+      "Could not read Obsidian’s vault list. Reopen Obsidian and try again.",
   };
-  return {
-    cliEnabled: raw.cli === true,
-    vaults: Object.values(raw.vaults ?? {}).map(({ path, open }) => ({
-      path: vaultAt(path).path,
-      open: open === true,
-    })),
-  };
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      return unreadable;
+    const { vaults: entries = {} } = raw;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries))
+      return unreadable;
+    const vaults: Registry["vaults"] = [];
+    for (const entry of Object.values(entries) as {
+      path?: unknown;
+      open?: unknown;
+    }[]) {
+      if (typeof entry?.path !== "string" || !entry.path) return unreadable;
+      vaults.push({
+        path: vaultAt(entry.path).path,
+        open: entry.open === true,
+      });
+    }
+    return { cliEnabled: raw.cli === true, vaults };
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? undefined
+      : unreadable;
+  }
 }
 
 function hasQuickAdd(vaultPath: string): boolean {
@@ -85,9 +103,9 @@ export function chooseVault(
 
 export interface ReadyDeps {
   registry: Registry;
-  open: (url: string) => Promise<void>;
+  open: (url: string, timeout: number) => Promise<void>;
   /** The CLI's stdout, or "" when it fails (Obsidian still starting). */
-  runCli: (args: string[]) => Promise<string>;
+  runCli: (args: string[], timeout: number) => Promise<string>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
 }
@@ -135,8 +153,14 @@ export async function ensureVaultReady(
     };
   }
 
-  const cli = (...args: string[]) =>
-    deps.runCli([`vault=${vault.name}`, ...args]);
+  const deadline = deps.now() + OPEN_TIMEOUT_MS;
+  const remaining = () => deadline - deps.now();
+  const cli = (...args: string[]) => {
+    const timeout = remaining();
+    return timeout > 0
+      ? deps.runCli([`vault=${vault.name}`, ...args], timeout)
+      : "";
+  };
   const probe = async (): Promise<Probe> => {
     const path = (await cli("vault", "info=path")).trim();
     if (vaultAt(path).path !== vault.path) return "closed";
@@ -163,8 +187,7 @@ export async function ensureVaultReady(
 
   let opened = false;
   let state: Probe = entry.open ? await probe() : "closed";
-  const deadline = deps.now() + OPEN_TIMEOUT_MS;
-  for (;;) {
+  while (remaining() > 0) {
     if (Array.isArray(state)) return { ok: true, opened, choices: state };
     if (typeof state === "object") {
       return {
@@ -179,13 +202,18 @@ export async function ensureVaultReady(
       };
     }
     if (state === "closed" && !opened) {
+      const timeout = remaining();
+      if (timeout <= 0) break;
       await deps.open(
         `obsidian://open?vault=${encodeURIComponent(vault.name)}`,
+        timeout,
       );
       opened = true;
     }
-    if (deps.now() >= deadline) break;
-    await deps.sleep(POLL_MS);
+    const delay = Math.min(POLL_MS, remaining());
+    if (delay <= 0) break;
+    await deps.sleep(delay);
+    if (remaining() <= 0) break;
     state = await probe();
   }
   return {

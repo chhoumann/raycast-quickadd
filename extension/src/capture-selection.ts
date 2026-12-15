@@ -1,5 +1,10 @@
-import { LaunchProps, Toast, getSelectedText, showToast } from "@raycast/api";
-import { CaptureContext, capture } from "./lib/capture";
+import {
+  type LaunchProps,
+  Toast,
+  getSelectedText,
+  showToast,
+} from "@raycast/api";
+import { type CaptureContext, capture } from "./lib/capture.ts";
 
 export default async function CaptureSelection(
   props: LaunchProps<{ launchContext?: CaptureContext }>,

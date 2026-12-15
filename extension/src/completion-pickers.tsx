@@ -1,15 +1,53 @@
-import { Action, ActionPanel, Icon, Keyboard, List } from "@raycast/api";
-import { showFailureToast, usePromise } from "@raycast/utils";
-import { useEffect } from "react";
-import { type CurrentNote, noteItems } from "./lib/current-note";
 import {
-  type LinkItem,
-  type TagItem,
-  suggestLinks,
-  suggestTags,
-} from "./lib/suggest";
-import type { ChoiceSummary } from "./lib/types";
-import type { Vault } from "./lib/vaults";
+  Action,
+  ActionPanel,
+  Icon,
+  Keyboard,
+  List,
+  Toast,
+  showToast,
+} from "@raycast/api";
+import { useEffect, useState } from "react";
+import { type CurrentNote, noteItems } from "./lib/current-note.ts";
+import type { LinkItem, TagItem } from "./lib/suggest.ts";
+import { suggestLinks, suggestTags } from "./lib/obsidian.ts";
+import type { ChoiceSummary } from "./lib/types.ts";
+import type { Vault } from "./lib/vaults.ts";
+
+function usePicker<T>(
+  load: (vault: Vault) => Promise<T[]>,
+  { path, name }: Vault,
+) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ data?: T[]; error?: string }>({});
+  useEffect(() => {
+    let active = true;
+    setResult({});
+    queueMicrotask(async () => {
+      if (!active) return;
+      try {
+        const data = await load({ path, name });
+        if (active) setResult({ data });
+      } catch (error) {
+        if (active)
+          setResult({
+            error:
+              error instanceof Error
+                ? error.message
+                : "Could not load suggestions.",
+          });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [load, path, name, attempt]);
+  return {
+    ...result,
+    isLoading: !result.data && !result.error,
+    reload: () => setAttempt((n) => n + 1),
+  };
+}
 
 interface PickerProps<T> {
   vault: Vault;
@@ -28,9 +66,7 @@ function linkLabel(item: LinkItem): { title: string; subtitle: string } {
 
 export function LinkPicker({ vault, onPick, onClose }: PickerProps<LinkItem>) {
   useEffect(() => onClose, []);
-  const { data, isLoading, error } = usePromise(suggestLinks, [vault], {
-    onError: () => {},
-  });
+  const { data, isLoading, error, reload } = usePicker(suggestLinks, vault);
 
   return (
     <List isLoading={isLoading} searchBarPlaceholder="Search notes">
@@ -38,7 +74,16 @@ export function LinkPicker({ vault, onPick, onClose }: PickerProps<LinkItem>) {
         <List.EmptyView
           icon={Icon.ExclamationMark}
           title="Could not load notes"
-          description={error.message}
+          description={error}
+          actions={
+            <ActionPanel>
+              <Action
+                title="Try Again"
+                icon={Icon.ArrowClockwise}
+                onAction={reload}
+              />
+            </ActionPanel>
+          }
         />
       )}
       {data?.map((item, index) => (
@@ -64,9 +109,7 @@ export function LinkPicker({ vault, onPick, onClose }: PickerProps<LinkItem>) {
 
 export function TagPicker({ vault, onPick, onClose }: PickerProps<TagItem>) {
   useEffect(() => onClose, []);
-  const { data, isLoading, error } = usePromise(suggestTags, [vault], {
-    onError: () => {},
-  });
+  const { data, isLoading, error, reload } = usePicker(suggestTags, vault);
 
   return (
     <List isLoading={isLoading} searchBarPlaceholder="Search tags">
@@ -74,7 +117,16 @@ export function TagPicker({ vault, onPick, onClose }: PickerProps<TagItem>) {
         <List.EmptyView
           icon={Icon.ExclamationMark}
           title="Could not load tags"
-          description={error.message}
+          description={error}
+          actions={
+            <ActionPanel>
+              <Action
+                title="Try Again"
+                icon={Icon.ArrowClockwise}
+                onAction={reload}
+              />
+            </ActionPanel>
+          }
         />
       )}
       {data?.map((item, index) => (
@@ -112,19 +164,21 @@ export function CurrentNotePicker({
   onPick: (current: CurrentNote) => void;
 }) {
   const optional = choice.currentNote === "optional";
-  const { data, isLoading, error, revalidate } = usePromise(
-    suggestNotes,
-    [vault],
-    {
-      onError: (error) => {
-        // The "No current note" row hides the empty view, so say it in a toast.
-        // That row has Reload Notes.
-        if (optional) {
-          void showFailureToast(error, { title: "Could not load notes" });
-        }
-      },
-    },
-  );
+  const {
+    data,
+    isLoading,
+    error,
+    reload: revalidate,
+  } = usePicker(suggestNotes, vault);
+  // The optional row hides the empty view and also offers Reload Notes.
+  useEffect(() => {
+    if (optional && error)
+      void showToast({
+        style: Toast.Style.Failure,
+        title: "Could not load notes",
+        message: error,
+      });
+  }, [optional, error]);
 
   const reload = (
     <Action
@@ -144,7 +198,7 @@ export function CurrentNotePicker({
       <List.EmptyView
         icon={error ? Icon.ExclamationMark : Icon.Document}
         title={error ? "Could not load notes" : "No notes found"}
-        description={error?.message}
+        description={error}
         actions={<ActionPanel>{reload}</ActionPanel>}
       />
       {optional && (

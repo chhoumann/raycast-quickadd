@@ -1,7 +1,9 @@
 import {
   Action,
   ActionPanel,
+  Cache,
   Color,
+  environment,
   Icon,
   Keyboard,
   type LaunchProps,
@@ -16,38 +18,40 @@ import {
   useNavigation,
 } from "@raycast/api";
 import {
-  createDeeplink,
-  showFailureToast,
-  useCachedState,
-  useFrecencySorting,
-} from "@raycast/utils";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import {
-  obsidianOpenUrl,
-  prepareVault,
-  runChoice,
-  startInteractive,
-} from "./lib/obsidianCli";
-import { CurrentNotePicker } from "./completion-pickers";
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { prepareVault, runChoice, startInteractive } from "./lib/obsidian.ts";
+import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
+import { CurrentNotePicker } from "./completion-pickers.tsx";
 import {
   type CurrentNote,
   asksForCurrentNote,
   currentFor,
-} from "./lib/current-note";
-import { choiceIcon } from "./lib/format";
-import { quicklinkWithArgument } from "./lib/quicklink";
+} from "./lib/current-note.ts";
+import { choiceIcon } from "./lib/format.ts";
+import { choiceHistory, recentChoices } from "./lib/recent.ts";
+import {
+  commandLink,
+  withContext,
+  quicklinkWithArgument,
+} from "./lib/quicklink.ts";
 import {
   STALL_MS,
   InteractiveSessionView,
   runningChrome,
-} from "./interactive-session";
+} from "./interactive-session.tsx";
 import {
   type DoneResult,
-  type InteractiveSession,
+  type TrackedSession,
+  trackSession,
   doneMessage,
   firstEvent,
-} from "./lib/interactive";
-import type { ChoiceSummary } from "./lib/types";
+} from "./lib/interactive.ts";
+import type { ChoiceSummary } from "./lib/types.ts";
 import {
   NO_QUICKADD_VAULT,
   OBSIDIAN_MISSING,
@@ -58,7 +62,7 @@ import {
   readRegistry,
   sameNameConflict,
   vaultsWithQuickAdd,
-} from "./lib/vaults";
+} from "./lib/vaults.ts";
 
 interface RunChoiceContext {
   vaultPath?: string;
@@ -77,11 +81,11 @@ export default function RunChoiceCommand(
   const context = props.launchContext ?? {};
   const [registry, setRegistry] = useState(readRegistry);
   const retry = () => setRegistry(readRegistry());
-  if (!registry) {
+  if (!registry || "error" in registry) {
     return (
       <ProblemView
-        title="Obsidian not found"
-        message={OBSIDIAN_MISSING}
+        title={registry ? "Could not load vaults" : "Obsidian not found"}
+        message={registry?.error ?? OBSIDIAN_MISSING}
         onRetry={retry}
       />
     );
@@ -106,9 +110,8 @@ export default function RunChoiceCommand(
   }
 }
 
-function runChoiceDeeplink(context: RunChoiceContext): string {
-  return createDeeplink({ command: "run-choice", context });
-}
+const RUN_CHOICE = commandLink(environment);
+const cache = new Cache();
 
 /** Says what is wrong and offers the ways out of it. */
 function ProblemView({
@@ -240,13 +243,20 @@ function Gate({
         // Obsidian took focus to open the vault. Reopening this command brings
         // Raycast back, and the new instance finds the vault ready.
         void open(
-          runChoiceDeeplink({
+          withContext(RUN_CHOICE, {
             vaultPath: vault.path,
             choiceId,
             value,
             relaunched: true,
           }),
-        );
+        ).catch(() => {
+          if (!cancelled)
+            setReadiness({
+              ok: false,
+              message:
+                "Could not reopen Raycast. Try again to continue in the open vault.",
+            });
+        });
         return;
       }
       setReadiness(result);
@@ -320,28 +330,21 @@ function ChoiceList({
   onReload: () => void;
 }) {
   const runnable = choices.filter((choice) => choice.runnable);
-  // The hook sorts in place and cannot tell visited items from the rest, so it
-  // gets a copy and the visited ids are kept beside it.
-  const { data: byFrecency, visitItem } = useFrecencySorting([...runnable], {
-    namespace: vault.path,
-  });
-  const [visited, setVisited] = useCachedState<string[]>(
-    `visited-choices:${vault.path}`,
-    [],
-  );
-  const visit = (choice: ChoiceSummary) => {
-    void visitItem(choice);
-    setVisited((ids) => (ids.includes(choice.id) ? ids : [...ids, choice.id]));
-  };
-
-  const recent = byFrecency
-    .filter((choice) => visited.includes(choice.id))
-    .slice(0, 5);
+  const history = choiceHistory(cache, vault.path);
+  const ranks = useSyncExternalStore(cache.subscribe, history.ranks);
+  const visited = useSyncExternalStore(cache.subscribe, history.visited);
+  const recent = recentChoices(choices, ranks, visited);
   const sections = groupByParent(runnable);
 
   const [switchable] = useState(() => {
     const registry = readRegistry();
-    return registry && { registry, vaults: vaultsWithQuickAdd(registry) };
+    return (
+      registry &&
+      !("error" in registry) && {
+        registry,
+        vaults: vaultsWithQuickAdd(registry),
+      }
+    );
   });
   const listActions = (
     <ActionPanel.Section>
@@ -378,7 +381,7 @@ function ChoiceList({
             key={`recent-${choice.id}`}
             vault={vault}
             choice={choice}
-            onRun={visit}
+            onRun={history.visit}
             listActions={listActions}
           />
         ))}
@@ -390,7 +393,7 @@ function ChoiceList({
               key={choice.id}
               vault={vault}
               choice={choice}
-              onRun={visit}
+              onRun={history.visit}
               listActions={listActions}
             />
           ))}
@@ -419,35 +422,34 @@ function DirectChoice({
   const asking = asksForCurrentNote(choice) && current === undefined;
   const [view, setView] = useState<
     | { phase: "loading" }
-    | { phase: "attach"; session: InteractiveSession }
+    | { phase: "attach"; session: TrackedSession }
     | { phase: "error"; message: string }
   >({ phase: "loading" });
-  // Raycast double-invokes effects (StrictMode); without the ref the choice
-  // runs twice.
-  const startRef = useRef<ReturnType<typeof startInteractive> | null>(null);
-
   useEffect(() => {
     if (asking) return;
-    let cancelled = false;
-    startRef.current ??= startInteractive(vault, choice.id, {
-      vars: value === undefined ? undefined : { value },
-      current: currentFor(choice, current),
-    });
-    startRef.current.then(
-      ({ session }) => {
-        if (!cancelled) setView({ phase: "attach", session });
-      },
-      (error) => {
-        if (cancelled) return;
-        setView({
-          phase: "error",
-          message: error instanceof Error ? error.message : String(error),
+    const owner = new AbortController();
+    // StrictMode cleans up the first effect synchronously, before starting the CLI.
+    queueMicrotask(async () => {
+      if (owner.signal.aborted) return;
+      try {
+        const { session } = await startInteractive(vault, choice.id, {
+          vars: value === undefined ? undefined : { value },
+          current: currentFor(choice, current),
         });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
+        const run = trackSession(session, owner.signal);
+        if (!owner.signal.aborted) setView({ phase: "attach", session: run });
+      } catch (error) {
+        if (!owner.signal.aborted)
+          setView({
+            phase: "error",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not start QuickAdd.",
+          });
+      }
+    });
+    return () => owner.abort();
   }, [asking]);
 
   if (asking) {
@@ -515,20 +517,34 @@ function ChoiceItem({
   listActions: ReactNode;
 }) {
   const { push, pop } = useNavigation();
+  const ownerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const owner = new AbortController();
+    ownerRef.current = owner;
+    return () => owner.abort();
+  }, []);
 
   async function runInteractive(current?: CurrentNote) {
+    const owner = ownerRef.current;
+    if (!owner || owner.signal.aborted) return;
     onRun(choice);
     const toast = await showToast({
       style: Toast.Style.Animated,
       title: `Running ${choice.name}...`,
     });
     try {
-      const { session } = await startInteractive(vault, choice.id, {
+      const started = await startInteractive(vault, choice.id, {
         current: currentFor(choice, current),
       });
+      const session = trackSession(started.session, owner.signal);
+      if (owner.signal.aborted) {
+        await toast.hide();
+        return;
+      }
       const first = await firstEvent(session, STALL_MS);
       if (first.kind === "error") throw new Error(first.error);
       await toast.hide();
+      if (owner.signal.aborted) return;
       if (first.kind === "done") {
         await showToast(doneToast(vault, choice.name, first.result));
         return;
@@ -551,7 +567,12 @@ function ChoiceItem({
       );
     } catch (error) {
       await toast.hide();
-      await showFailureToast(error, { title: `Could not run ${choice.name}` });
+      if (owner.signal.aborted) return;
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Could not run ${choice.name}`,
+        message: error instanceof Error ? error.message : undefined,
+      });
     }
   }
 
@@ -573,7 +594,11 @@ function ChoiceItem({
       await popToRoot();
     } catch (error) {
       await toast.hide();
-      await showFailureToast(error, { title: `Could not run ${choice.name}` });
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Could not run ${choice.name}`,
+        message: error instanceof Error ? error.message : undefined,
+      });
     }
   }
 
@@ -586,7 +611,7 @@ function ChoiceItem({
     });
   }
   accessories.push({ tag: choice.type });
-  const deeplink = runChoiceDeeplink({
+  const deeplink = withContext(RUN_CHOICE, {
     vaultPath: vault.path,
     choiceId: choice.id,
   });
@@ -636,10 +661,10 @@ function ChoiceItem({
             icon={Icon.TextInput}
             quicklink={{
               name: choice.name,
-              link: quicklinkWithArgument(
-                createDeeplink({ command: "run-choice" }),
-                { vaultPath: vault.path, choiceId: choice.id },
-              ),
+              link: quicklinkWithArgument(RUN_CHOICE, {
+                vaultPath: vault.path,
+                choiceId: choice.id,
+              }),
             }}
           />
           <Action.CopyToClipboard

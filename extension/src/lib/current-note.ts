@@ -1,5 +1,5 @@
-import type { LinkItem } from "./suggest";
-import type { CurrentNoteUse } from "./types";
+import type { LinkItem } from "./suggest.ts";
+import type { CurrentNoteUse } from "./types.ts";
 
 /** The run's current note: a vault path, or "none" for no current note. */
 export type CurrentNote = string;

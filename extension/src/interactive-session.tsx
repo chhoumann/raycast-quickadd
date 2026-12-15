@@ -7,19 +7,20 @@ import {
   List,
   open,
   Keyboard,
+  Toast,
+  showToast,
 } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
 import { useEffect, useRef, useState } from "react";
-import { FieldControl, customItemId } from "./form-field";
+import { FieldControl, customItemId } from "./form-field.tsx";
 import {
   type FieldSpec,
   fieldSpecFromForm,
   fieldSpecFromPrompt,
   readField,
-} from "./lib/fields";
+} from "./lib/fields.ts";
 import {
   type Handoff,
-  type InteractiveSession,
+  type TrackedSession,
   type PendingPrompt,
   type PromptSpec,
   type ReplyValue,
@@ -28,9 +29,9 @@ import {
   type SessionState,
   driveSession,
   initialState,
-} from "./lib/interactive";
-import { obsidianOpenUrl } from "./lib/obsidianCli";
-import type { Vault } from "./lib/vaults";
+} from "./lib/interactive.ts";
+import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
+import type { Vault } from "./lib/vaults.ts";
 
 export const STALL_MS = 3000;
 
@@ -55,7 +56,7 @@ export function InteractiveSessionView({
 }: {
   vault: Vault;
   choiceName: string;
-  session: InteractiveSession;
+  session: TrackedSession;
   handoff?: Handoff;
   onEnd: (end: SessionEnd) => void;
 }) {
@@ -63,31 +64,33 @@ export function InteractiveSessionView({
   const [stalled, setStalled] = useState(handoff?.kind === "poll");
   const driverRef = useRef<SessionDriver | null>(null);
 
+  const mounted = useRef(false);
   useEffect(() => {
-    let driver: SessionDriver | undefined;
-    // Raycast runs effects twice in development. Starting after a tick keeps the
-    // throwaway first mount's cleanup from aborting the run.
-    const timer = setTimeout(() => {
-      driver = driveSession(session, {
-        handoff,
-        onChange: (state) => {
-          setPhase(state);
-          setStalled(false);
-          if (state.state === "done" || state.state === "cancelled") {
-            onEnd(state);
-          }
-          if (state.state === "failed") {
-            showFailureToast(new Error(state.message), {
-              title: `${choiceName} failed`,
-            });
-          }
-        },
-      });
-      driverRef.current = driver;
+    mounted.current = true;
+    driverRef.current ??= driveSession(session, {
+      handoff,
+      onChange: (state) => {
+        if (!mounted.current) return;
+        setPhase(state);
+        setStalled(false);
+        if (state.state === "done" || state.state === "cancelled") {
+          onEnd(state);
+        }
+        if (state.state === "failed") {
+          void showToast({
+            style: Toast.Style.Failure,
+            message: state.message,
+            title: `${choiceName} failed`,
+          });
+        }
+      },
     });
     return () => {
-      clearTimeout(timer);
-      driver?.cancelQuietly();
+      mounted.current = false;
+      // StrictMode immediately reuses the driver on its second effect.
+      queueMicrotask(() => {
+        if (!mounted.current) driverRef.current?.cancelQuietly();
+      });
     };
   }, [session]);
 

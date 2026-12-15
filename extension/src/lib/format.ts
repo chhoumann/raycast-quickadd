@@ -1,4 +1,4 @@
-import type { ChoiceType } from "./types";
+import type { ChoiceType } from "./types.ts";
 import { Icon } from "@raycast/api";
 
 export function choiceIcon(type: ChoiceType): Icon {
