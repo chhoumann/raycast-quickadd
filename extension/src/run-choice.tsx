@@ -39,7 +39,8 @@ import {
 } from "./interactive-session.tsx";
 import {
   type DoneResult,
-  type InteractiveSession,
+  type TrackedSession,
+  trackSession,
   doneMessage,
   firstEvent,
 } from "./lib/interactive.ts";
@@ -428,35 +429,34 @@ function DirectChoice({
   const asking = asksForCurrentNote(choice) && current === undefined;
   const [view, setView] = useState<
     | { phase: "loading" }
-    | { phase: "attach"; session: InteractiveSession }
+    | { phase: "attach"; session: TrackedSession }
     | { phase: "error"; message: string }
   >({ phase: "loading" });
-  // Raycast double-invokes effects (StrictMode); without the ref the choice
-  // runs twice.
-  const startRef = useRef<ReturnType<typeof startInteractive> | null>(null);
-
   useEffect(() => {
     if (asking) return;
-    let cancelled = false;
-    startRef.current ??= startInteractive(vault, choice.id, {
-      vars: value === undefined ? undefined : { value },
-      current: currentFor(choice, current),
-    });
-    startRef.current.then(
-      ({ session }) => {
-        if (!cancelled) setView({ phase: "attach", session });
-      },
-      (error) => {
-        if (cancelled) return;
-        setView({
-          phase: "error",
-          message: error instanceof Error ? error.message : String(error),
+    const owner = new AbortController();
+    // StrictMode cleans up the first effect synchronously, before starting the CLI.
+    queueMicrotask(async () => {
+      if (owner.signal.aborted) return;
+      try {
+        const { session } = await startInteractive(vault, choice.id, {
+          vars: value === undefined ? undefined : { value },
+          current: currentFor(choice, current),
         });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
+        const run = trackSession(session, owner.signal);
+        if (!owner.signal.aborted) setView({ phase: "attach", session: run });
+      } catch (error) {
+        if (!owner.signal.aborted)
+          setView({
+            phase: "error",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not start QuickAdd.",
+          });
+      }
+    });
+    return () => owner.abort();
   }, [asking]);
 
   if (asking) {
@@ -524,20 +524,34 @@ function ChoiceItem({
   listActions: ReactNode;
 }) {
   const { push, pop } = useNavigation();
+  const ownerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const owner = new AbortController();
+    ownerRef.current = owner;
+    return () => owner.abort();
+  }, []);
 
   async function runInteractive(current?: CurrentNote) {
+    const owner = ownerRef.current;
+    if (!owner || owner.signal.aborted) return;
     onRun(choice);
     const toast = await showToast({
       style: Toast.Style.Animated,
       title: `Running ${choice.name}...`,
     });
     try {
-      const { session } = await startInteractive(vault, choice.id, {
+      const started = await startInteractive(vault, choice.id, {
         current: currentFor(choice, current),
       });
+      const session = trackSession(started.session, owner.signal);
+      if (owner.signal.aborted) {
+        await toast.hide();
+        return;
+      }
       const first = await firstEvent(session, STALL_MS);
       if (first.kind === "error") throw new Error(first.error);
       await toast.hide();
+      if (owner.signal.aborted) return;
       if (first.kind === "done") {
         await showToast(doneToast(vault, choice.name, first.result));
         return;
@@ -560,6 +574,7 @@ function ChoiceItem({
       );
     } catch (error) {
       await toast.hide();
+      if (owner.signal.aborted) return;
       await showFailureToast(error, { title: `Could not run ${choice.name}` });
     }
   }

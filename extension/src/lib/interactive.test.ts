@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
   type Handoff,
-  type InteractiveSession,
+  type TrackedSession,
+  trackSession,
   type SessionState,
   doneMessage,
   driveSession,
@@ -23,9 +24,11 @@ afterEach(() => {
 async function promptServer(
   queue: object[] = [],
   {
+    rejectPoll = false,
     dropReplies = false,
     rejectReply,
   }: {
+    rejectPoll?: boolean;
     dropReplies?: boolean;
     rejectReply?: { status: number; body: object };
   } = {},
@@ -48,6 +51,7 @@ async function promptServer(
     if (rejectReply && path === "/reply")
       return send(rejectReply.body, rejectReply.status);
     if (path !== "/poll") return send({ ok: true, interrupted: 0 });
+    if (rejectPoll) return send({}, 500);
     const event = queue.shift();
     if (event) return send(event);
     if (parked) return send({ kind: "idle" });
@@ -60,17 +64,21 @@ async function promptServer(
     parked = waiter;
   });
   await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
-  const session: InteractiveSession = {
-    host: "127.0.0.1",
-    port: (server.address() as AddressInfo).port,
-    sessionId: "s",
-    token: "t",
-  };
+  const owner = new AbortController();
+  const session = trackSession(
+    {
+      host: "127.0.0.1",
+      port: (server.address() as AddressInfo).port,
+      sessionId: "s",
+      token: "t",
+    },
+    owner.signal,
+  );
   const emit = (event: object) => (parked ? parked(event) : queue.push(event));
-  return { session, requests, dropped, emit };
+  return { session, owner, requests, dropped, emit };
 }
 
-function drive(session: InteractiveSession, handoff?: Handoff) {
+function drive(session: TrackedSession, handoff?: Handoff) {
   const states: SessionState[] = [];
   const driver = driveSession(session, {
     handoff,
@@ -78,6 +86,51 @@ function drive(session: InteractiveSession, handoff?: Handoff) {
   });
   return { driver, states };
 }
+
+describe("firstEvent", () => {
+  it("aborts a session that starts after the command closed", async (t) => {
+    const { session, owner, requests } = await promptServer();
+    session.release();
+    owner.abort();
+    trackSession(session.session, owner.signal);
+    await t.waitFor(() => assert.deepEqual(requests, ["POST /abort"]));
+  });
+  it("closes a pending poll on unmount before the view takes over", async (t) => {
+    const { session, owner, requests, dropped } = await promptServer();
+    const first = await firstEvent(session, 50);
+    assert.equal(first.kind, "poll");
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
+    owner.abort();
+    await assert.rejects(first.next, { name: "AbortError" });
+    await t.waitFor(() => assert.ok(dropped.includes("GET /poll")));
+    await t.waitFor(() =>
+      assert.deepEqual(requests, ["GET /poll", "POST /abort"]),
+    );
+  });
+  for (const event of [
+    { kind: "done", result: {} },
+    { kind: "error", error: "Cancelled" },
+  ]) {
+    it(`does not abort a terminal ${event.kind} before driver takeover`, async () => {
+      const { session, owner, requests } = await promptServer([event]);
+      assert.deepEqual(await firstEvent(session, 1000), event);
+      owner.abort();
+      assert.equal(session.signal.aborted, false);
+      assert.deepEqual(requests, ["GET /poll"]);
+    });
+  }
+
+  it("aborts a live run if the first poll fails before handoff", async (t) => {
+    const { session, requests } = await promptServer([], { rejectPoll: true });
+    await assert.rejects(firstEvent(session, 1000), /poll failed/);
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
+    assert.deepEqual(
+      requests,
+      ["GET /poll", "POST /abort"],
+      "failed first poll left a live session",
+    );
+  });
+});
 
 describe("driveSession", () => {
   it("aborts the run when the user cancels while no prompt is open", async (t) => {
@@ -182,7 +235,7 @@ describe("driveSession", () => {
   });
 
   it("takes over the poll of a run that raised nothing in time", async (t) => {
-    const { session, emit } = await promptServer();
+    const { session, owner, emit } = await promptServer();
     const first = await firstEvent(session, 50);
     if (first.kind !== "poll")
       throw new Error(`expected a poll, got ${first.kind}`);
@@ -193,6 +246,8 @@ describe("driveSession", () => {
       prompt: { type: "confirm", header: "Proceed?" },
     });
     const { driver, states } = drive(session, first);
+    owner.abort();
+    assert.equal(session.signal.aborted, false);
 
     await t.waitFor(() =>
       assert.deepEqual(states, [
