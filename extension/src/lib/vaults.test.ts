@@ -26,6 +26,17 @@ function writeJson(path: string, value: unknown) {
 }
 
 describe("readRegistry", () => {
+  for (const raw of ["{", "null", '{"vaults":{"bad":{"path":5}}}']) {
+    it(`reports an unreadable vault list for ${raw}`, () => {
+      const file = join(fixture, "obsidian.json");
+      writeFileSync(file, raw);
+      assert.deepEqual(readRegistry(file), {
+        error:
+          "Could not read Obsidian’s vault list. Reopen Obsidian and try again.",
+      });
+    });
+  }
+
   it("reads the CLI switch and each vault's path and open state", () => {
     const file = join(fixture, "obsidian.json");
     writeJson(file, {
@@ -47,7 +58,7 @@ describe("readRegistry", () => {
   it("treats a registry without the cli flag as CLI off", () => {
     const file = join(fixture, "obsidian.json");
     writeJson(file, { vaults: {} });
-    assert.equal(readRegistry(file)?.cliEnabled, false);
+    assert.deepEqual(readRegistry(file), { cliEnabled: false, vaults: [] });
   });
 
   it("has no registry on a Mac where Obsidian never ran", () => {
@@ -157,6 +168,40 @@ describe("ensureVaultReady", () => {
     return { deps, opened, elapsed: () => clock };
   }
 
+  it("includes the first probe and plugin check in one 20 second deadline", async () => {
+    const { deps, elapsed } = obsidian({ open: true });
+    const budgets: number[] = [];
+    deps.runCli = async ([, command], timeout = 10_000) => {
+      budgets.push(timeout);
+      await deps.sleep(Math.min(9_000, timeout));
+      return command === "vault" ? vault.path : "";
+    };
+    const result = await ensureVaultReady(vault, deps);
+    assert.equal(elapsed(), 20_000, "readiness exceeded its deadline");
+    assert.deepEqual(budgets, [20_000, 11_000, 2_000]);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /QuickAdd did not answer/);
+  });
+  it("budgets open and truncates the final sleep without spawning another probe", async () => {
+    const { deps, elapsed } = obsidian({ open: true });
+    const budgets: number[] = [];
+    deps.runCli = async (_, timeout = 20_000) => {
+      budgets.push(timeout);
+      await deps.sleep(19_800);
+      return "";
+    };
+    deps.open = async (_, timeout = 20_000) => {
+      budgets.push(timeout);
+    };
+    await ensureVaultReady(vault, deps);
+    assert.equal(
+      elapsed(),
+      20_000,
+      "a final sleep or probe exceeded the deadline",
+    );
+    assert.deepEqual(budgets, [20_000, 200]);
+  });
+
   it("opens nothing when Obsidian already serves the vault", async () => {
     const { deps, opened } = obsidian({ open: true });
     assert.deepEqual(await ensureVaultReady(vault, deps), {
@@ -195,8 +240,8 @@ describe("ensureVaultReady", () => {
   it("does not trust another vault that answers to the same name", async () => {
     const { deps } = obsidian({ open: true });
     const runCli = deps.runCli;
-    deps.runCli = async (args) =>
-      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args);
+    deps.runCli = async (args, timeout) =>
+      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args, timeout);
     const result = await ensureVaultReady(vault, deps);
     assert.deepEqual(result, {
       ok: false,
@@ -236,10 +281,10 @@ describe("ensureVaultReady", () => {
   it("passes on QuickAdd's own error instead of waiting for a better answer", async () => {
     const { deps, opened, elapsed } = obsidian({ open: true });
     const runCli = deps.runCli;
-    deps.runCli = async (args) =>
+    deps.runCli = async (args, timeout) =>
       args[1] === "quickadd:list"
         ? '{"command":"quickadd:list","ok":false,"error":"settings are unreadable"}'
-        : runCli(args);
+        : runCli(args, timeout);
     assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:

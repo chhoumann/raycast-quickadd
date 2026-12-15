@@ -29,6 +29,7 @@ export async function capture(
   try {
     const registry = readRegistry();
     if (!registry) throw new Error(OBSIDIAN_MISSING);
+    if ("error" in registry) throw new Error(registry.error);
     const chosen = chooseVault(contextVaultPath ?? vaultPath, registry);
     if (chosen.kind === "none") throw new Error(NO_QUICKADD_VAULT);
     if (chosen.kind === "pick") {

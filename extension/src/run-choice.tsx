@@ -73,11 +73,11 @@ export default function RunChoiceCommand(
   const context = props.launchContext ?? {};
   const [registry, setRegistry] = useState(readRegistry);
   const retry = () => setRegistry(readRegistry());
-  if (!registry) {
+  if (!registry || "error" in registry) {
     return (
       <ProblemView
-        title="Obsidian not found"
-        message={OBSIDIAN_MISSING}
+        title={registry ? "Could not load vaults" : "Obsidian not found"}
+        message={registry?.error ?? OBSIDIAN_MISSING}
         onRetry={retry}
       />
     );
@@ -242,7 +242,14 @@ function Gate({
             value,
             relaunched: true,
           }),
-        );
+        ).catch(() => {
+          if (!cancelled)
+            setReadiness({
+              ok: false,
+              message:
+                "Could not reopen Raycast. Try again to continue in the open vault.",
+            });
+        });
         return;
       }
       setReadiness(result);
@@ -337,7 +344,13 @@ function ChoiceList({
 
   const [switchable] = useState(() => {
     const registry = readRegistry();
-    return registry && { registry, vaults: vaultsWithQuickAdd(registry) };
+    return (
+      registry &&
+      !("error" in registry) && {
+        registry,
+        vaults: vaultsWithQuickAdd(registry),
+      }
+    );
   });
   const listActions = (
     <ActionPanel.Section>

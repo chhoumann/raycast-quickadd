@@ -82,7 +82,57 @@ describe("prepareVault", () => {
     });
     assert.deepEqual(result, {
       ok: false,
-      message: "No application knows how to open the URL",
+      message: "Could not open the vault. Open it in Obsidian and try again.",
     });
   });
+});
+
+describe("private CLI failures", () => {
+  for (const channel of ["message", "stdout", "stderr"]) {
+    it(`never echoes capture arguments from ${channel}`, async () => {
+      const { runChoice } = createObsidianCli(cliPath, async (_, args) => {
+        const command = "Command failed: obsidian " + args.join(" ");
+        throw Object.assign(new Error(command), { [channel]: command });
+      });
+      await assert.rejects(
+        runChoice(vault, "inbox", { vars: { value: "private text" } }),
+        {
+          message:
+            "Obsidian CLI failed. Check that Obsidian is running and try again.",
+        },
+      );
+    });
+  }
+  it("does not mistake an echoed JSON argument for a QuickAdd response", async () => {
+    const { runChoice } = createObsidianCli(cliPath, async () => ({
+      stdout: '{"error":"private text"}',
+    }));
+    await assert.rejects(
+      runChoice(vault, "inbox", { vars: { value: "private text" } }),
+      /Obsidian CLI failed/,
+    );
+  });
+  it("keeps a nonzero quickadd:list error instead of polling again", async () => {
+    const { prepareVault } = createObsidianCli(cliPath, async (_, args) => {
+      if (args[1] === "vault") return { stdout: vault.path };
+      if (args[1] === "quickadd:list")
+        throw { stdout: '{"ok":false,"error":"Settings unreadable"}' };
+      return { stdout: "[]" };
+    });
+    assert.deepEqual(await prepareVault(vault, registry), {
+      ok: false,
+      message:
+        "QuickAdd could not list the choices in notes: Settings unreadable",
+    });
+  });
+});
+it("removes capture text echoed by a QuickAdd error", async () => {
+  const { runChoice } = createObsidianCli(cliPath, async () => {
+    throw { stdout: '{"ok":false,"error":"Invalid input: private text"}' };
+  });
+  const result = await runChoice(vault, "inbox", {
+    vars: { value: "private text" },
+  });
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.error ?? "", /private text/);
 });

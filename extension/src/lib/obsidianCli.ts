@@ -8,7 +8,7 @@ import type { ChoiceRef, InteractiveResponse, RunResponse } from "./types.ts";
 import {
   OBSIDIAN_MISSING,
   type Readiness,
-  type Registry,
+  type RegistryResult,
   type Vault,
   ensureVaultReady,
 } from "./vaults.ts";
@@ -38,7 +38,10 @@ function transportError(vault: Vault, output: string): ObsidianCliError {
       `QuickAdd did not answer in ${vault.name}. It may still be loading, or it may need an update.`,
     );
   }
-  return new ObsidianCliError(output);
+  if (output === "Vault not found.") return new ObsidianCliError(output);
+  return new ObsidianCliError(
+    "Obsidian CLI failed. Check that Obsidian is running and try again.",
+  );
 }
 
 function resolveCliPath(cliPath?: string): string {
@@ -81,7 +84,7 @@ function runParams(options: RunOptions): Record<string, string | undefined> {
 type Exec = (
   file: string,
   args: string[],
-  options: { timeout?: number; maxBuffer?: number },
+  options: { timeout: number; maxBuffer?: number },
 ) => Promise<{ stdout: string }>;
 export function createObsidianCli(
   getCliPath: () => string | undefined,
@@ -94,10 +97,11 @@ export function createObsidianCli(
    * for the caller to handle). Transport failures ("Vault not found.", Obsidian
    * not running) are plain text and are thrown as ObsidianCliError.
    */
-  async function invoke<T extends { ok: boolean }>(
+  async function invoke<T extends { ok: boolean; error?: string }>(
     vault: Vault,
     command: string,
     params: Record<string, string | undefined>,
+    value?: unknown,
   ): Promise<T> {
     const cli = resolveCliPath(getCliPath());
     const args = [`vault=${vault.name}`, command];
@@ -120,51 +124,59 @@ export function createObsidianCli(
       // envelope (with the actionable error) on stdout, and says on stderr when
       // it cannot reach Obsidian.
       const failed = error as { stdout?: string; stderr?: string };
-      output = failed.stdout?.trim() || failed.stderr?.trim() || "";
-      if (!output) {
-        throw new ObsidianCliError(
-          `Obsidian CLI failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      // execFile's message includes the full command, including capture text.
+      output = failed.stdout?.trim() ?? "";
+      if (!output) throw transportError(vault, failed.stderr ?? "");
     }
 
+    let response: T;
     try {
-      return JSON.parse(output) as T;
+      response = JSON.parse(output);
     } catch {
-      throw transportError(
-        vault,
-        output || "Obsidian CLI returned no output. Is Obsidian running?",
-      );
+      throw transportError(vault, output);
     }
+    if (typeof response?.ok !== "boolean") throw transportError(vault, output);
+    if (
+      response.error &&
+      (response.error.includes("vars=") ||
+        (typeof value === "string" && value && response.error.includes(value)))
+    ) {
+      response.error = "QuickAdd rejected the input.";
+    }
+    return response;
   }
 
   async function prepareVault(
     vault: Vault,
-    registry: Registry | undefined,
+    registry: RegistryResult,
   ): Promise<Readiness> {
     if (!registry) return { ok: false, message: OBSIDIAN_MISSING };
+    if ("error" in registry) return { ok: false, message: registry.error };
     // Callers render a failed Readiness; a rejection would leave them loading.
     try {
       const cli = resolveCliPath(getCliPath());
       return await ensureVaultReady(vault, {
         registry,
-        open: async (url) => {
-          await exec("open", ["-g", url], {});
+        open: async (url, timeout) => {
+          await exec("open", ["-g", url], { timeout });
         },
-        runCli: async (args) => {
+        runCli: async (args, timeout) => {
           try {
-            return (await exec(cli, args, { timeout: 10_000 })).stdout;
-          } catch {
-            return "";
+            return (await exec(cli, args, { timeout })).stdout;
+          } catch (error) {
+            return (error as { stdout?: string }).stdout ?? "";
           }
         },
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-        now: Date.now,
+        now: () => Math.floor(performance.now()),
       });
     } catch (error) {
       return {
         ok: false,
-        message: error instanceof Error ? error.message : String(error),
+        message:
+          error instanceof ObsidianCliError
+            ? error.message
+            : "Could not open the vault. Open it in Obsidian and try again.",
       };
     }
   }
@@ -179,6 +191,7 @@ export function createObsidianCli(
       vault,
       "quickadd:interactive",
       { id: choiceId, vars: vars && JSON.stringify(vars), current },
+      vars?.value,
     );
     const { port, sessionId, token, choice } = response;
     if (!response.ok || !port || !sessionId || !token || !choice) {
@@ -198,10 +211,15 @@ export function createObsidianCli(
     choiceId: string,
     options: RunOptions = {},
   ): Promise<RunResponse> {
-    return invoke<RunResponse>(vault, "quickadd:run", {
-      id: choiceId,
-      ...runParams(options),
-    });
+    return invoke<RunResponse>(
+      vault,
+      "quickadd:run",
+      {
+        id: choiceId,
+        ...runParams(options),
+      },
+      options.vars?.value,
+    );
   }
 
   return { invoke, prepareVault, startInteractive, runChoice };
