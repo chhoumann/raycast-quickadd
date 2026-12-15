@@ -1,5 +1,5 @@
-import { Clipboard, LaunchProps, Toast, showToast } from "@raycast/api";
-import { CaptureContext, capture } from "./lib/capture";
+import { Clipboard, type LaunchProps, Toast, showToast } from "@raycast/api";
+import { type CaptureContext, capture } from "./lib/capture.ts";
 
 export default async function CaptureClipboard(
   props: LaunchProps<{ launchContext?: CaptureContext }>,

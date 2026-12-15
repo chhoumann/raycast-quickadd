@@ -1,11 +1,12 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import {
   type FieldSpec,
   fieldSpecFromForm,
   fieldSpecFromPrompt,
   readField,
-} from "./fields";
-import type { FormField } from "./interactive";
+} from "./fields.ts";
+import type { FormField } from "./interactive.ts";
 
 function field(overrides: Partial<FormField>): FormField {
   return { id: "f", label: "Field", type: "text", ...overrides };
@@ -17,8 +18,8 @@ describe("fieldSpecFromForm", () => {
       const spec = fieldSpecFromForm(
         field({ type, description: "  Who you met  " }),
       );
-      expect(spec).toMatchObject({ placeholder: "Who you met" });
-      expect(spec.description).toBeUndefined();
+      assert.partialDeepStrictEqual(spec, { placeholder: "Who you met" });
+      assert.equal(spec.description, undefined);
     }
   });
 
@@ -26,7 +27,7 @@ describe("fieldSpecFromForm", () => {
     const spec = fieldSpecFromForm(
       field({ placeholder: "Ada", description: "Who you met" }),
     );
-    expect(spec).toMatchObject({
+    assert.partialDeepStrictEqual(spec, {
       placeholder: "Ada",
       description: "Who you met",
     });
@@ -37,7 +38,7 @@ describe("fieldSpecFromForm", () => {
       const spec = fieldSpecFromForm(
         field({ type, defaultValue: "3", description: "1 to 5" }),
       );
-      expect(spec).toMatchObject({
+      assert.partialDeepStrictEqual(spec, {
         defaultValue: "3",
         description: "1 to 5",
         placeholder: undefined,
@@ -52,13 +53,13 @@ describe("fieldSpecFromForm", () => {
     const select = fieldSpecFromForm(
       field({ type: "dropdown", options: ["a"], description: "Pick one" }),
     );
-    expect(date.description).toBe("When it happened");
-    expect(select.description).toBe("Pick one");
+    assert.equal(date.description, "When it happened");
+    assert.equal(select.description, "Pick one");
   });
 
   it("drops a blank description", () => {
     const spec = fieldSpecFromForm(field({ type: "date", description: "  " }));
-    expect(spec.description).toBeUndefined();
+    assert.equal(spec.description, undefined);
   });
 
   it("turns a file-picker suggester into a note picker titled by display names", () => {
@@ -70,7 +71,7 @@ describe("fieldSpecFromForm", () => {
         displayOptions: ["Ada", "Bob"],
       }),
     );
-    expect(spec).toMatchObject({
+    assert.partialDeepStrictEqual(spec, {
       kind: "select",
       notePicker: true,
       options: [
@@ -88,17 +89,16 @@ describe("fieldSpecFromForm", () => {
         suggesterConfig: { multiSelect: true, allowCustomInput: true },
       }),
     );
-    expect(spec).toMatchObject({ kind: "multi", allowCustom: true });
+    assert.partialDeepStrictEqual(spec, { kind: "multi", allowCustom: true });
   });
 
-  it.each([
+  for (const [options, defaultValue, preselected] of [
     [["a", "b"], "a", ["a"]],
     [["a", "b"], "a, c", ["a"]],
     [["a", "b"], "a, b", ["a", "b"]],
     [["a", "b", "a, b"], "a, b", ["a, b"]],
-  ])(
-    "with options %j preselects multi default %j as %j",
-    (options, defaultValue, preselected) => {
+  ] satisfies [string[], string, string[]][]) {
+    it(`preselects ${defaultValue} from ${JSON.stringify(options)} as ${JSON.stringify(preselected)}`, () => {
       const spec = fieldSpecFromForm(
         field({
           type: "suggester",
@@ -107,53 +107,60 @@ describe("fieldSpecFromForm", () => {
           suggesterConfig: { multiSelect: true },
         }),
       );
-      expect(spec).toMatchObject({ kind: "multi", preselected });
-    },
-  );
+      assert.partialDeepStrictEqual(spec, { kind: "multi", preselected });
+    });
+  }
 
   it("renders a field-suggest without options as free text", () => {
-    expect(fieldSpecFromForm(field({ type: "field-suggest" })).kind).toBe(
+    assert.equal(
+      fieldSpecFromForm(field({ type: "field-suggest" })).kind,
       "text",
     );
   });
 
   it("carries a slider's numeric range", () => {
-    expect(
+    assert.partialDeepStrictEqual(
       fieldSpecFromForm(
         field({ type: "slider", numericConfig: { min: 1, max: 5 } }),
       ),
-    ).toMatchObject({ kind: "number", min: 1, max: 5 });
+      { kind: "number", min: 1, max: 5 },
+    );
   });
 
-  it.each([
+  for (const [dateFormat, withTime] of [
     ["YYYY-MM-DD HH:mm", true],
     ["YYYY-MM-DDTHH:mm", true],
     ["YYYY-MM-DD", false],
     ["dddd, MMMM Do, YYYY", false],
     ["[H]YYYY-MM-DD", false],
     ["gggg.MM.[Wk]w", false],
-  ])("date format %s has a time picker: %s", (dateFormat, withTime) => {
-    expect(fieldSpecFromForm(field({ type: "date", dateFormat }))).toEqual(
-      expect.objectContaining({ kind: "date", withTime }),
-    );
-  });
+  ] as const) {
+    it(`date format ${dateFormat} has a time picker: ${withTime}`, () => {
+      assert.partialDeepStrictEqual(
+        fieldSpecFromForm(field({ type: "date", dateFormat })),
+        { kind: "date", withTime },
+      );
+    });
+  }
 });
 
 describe("fieldSpecFromPrompt", () => {
   it("lets a date prompt's withTime flag turn on the time picker", () => {
-    expect(
+    assert.partialDeepStrictEqual(
       fieldSpecFromPrompt({ type: "date", header: "When", withTime: true }),
-    ).toMatchObject({ kind: "date", withTime: true });
+      { kind: "date", withTime: true },
+    );
   });
 
   it("derives the time picker from a date prompt's format", () => {
-    expect(
+    assert.partialDeepStrictEqual(
       fieldSpecFromPrompt({
         type: "date",
         header: "When",
         dateFormat: "YYYY-MM-DD HH:mm",
       }),
-    ).toMatchObject({ kind: "date", withTime: true });
+      { kind: "date", withTime: true },
+    );
   });
 });
 
@@ -169,14 +176,15 @@ describe("readField", () => {
   };
 
   it("rejects a required note picker with no pick", () => {
-    expect(readField(notePicker, "", undefined)).toEqual({
+    assert.deepEqual(readField(notePicker, "", undefined), {
       ok: false,
       error: "Required",
     });
   });
 
   it("accepts an optional note picker with no pick", () => {
-    expect(readField({ ...notePicker, optional: true }, "", undefined)).toEqual(
+    assert.deepEqual(
+      readField({ ...notePicker, optional: true }, "", undefined),
       { ok: true, value: "" },
     );
   });
@@ -187,11 +195,14 @@ describe("readField", () => {
       notePicker: false,
       allowCustom: true,
     };
-    expect(readField(spec, "a.md", "  purple ")).toEqual({
+    assert.deepEqual(readField(spec, "a.md", "  purple "), {
       ok: true,
       value: "purple",
     });
-    expect(readField(spec, "a.md", "  ")).toEqual({ ok: true, value: "a.md" });
+    assert.deepEqual(readField(spec, "a.md", "  "), {
+      ok: true,
+      value: "a.md",
+    });
   });
 
   const multi: FieldSpec = {
@@ -205,14 +216,14 @@ describe("readField", () => {
   };
 
   it("returns multi picks as an array and appends custom entries", () => {
-    expect(readField(multi, ["alpha", "beta"], "gamma, , delta ")).toEqual({
+    assert.deepEqual(readField(multi, ["alpha", "beta"], "gamma, , delta "), {
       ok: true,
       value: ["alpha", "beta", "gamma", "delta"],
     });
   });
 
   it("rejects a required multi field with nothing picked", () => {
-    expect(readField(multi, [], " , ")).toEqual({
+    assert.deepEqual(readField(multi, [], " , "), {
       ok: false,
       error: "Required",
     });
@@ -227,18 +238,20 @@ describe("readField", () => {
     max: 5,
   };
 
-  it.each([
+  for (const [spec, raw, error] of [
     [number, "9", "Between 1 and 5"],
     [{ ...number, max: undefined }, "0", "At least 1"],
     [{ ...number, min: undefined }, "6", "At most 5"],
     [number, "three", "Enter a number"],
     [number, "  ", "Required"],
-  ] as const)("rejects number %#: %s -> %s", (spec, raw, error) => {
-    expect(readField(spec, raw, undefined)).toEqual({ ok: false, error });
-  });
+  ] as const) {
+    it(`rejects number "${raw}" with ${error}`, () => {
+      assert.deepEqual(readField(spec, raw, undefined), { ok: false, error });
+    });
+  }
 
   it("accepts a number in range as its trimmed text", () => {
-    expect(readField(number, " 3 ", undefined)).toEqual({
+    assert.deepEqual(readField(number, " 3 ", undefined), {
       ok: true,
       value: "3",
     });
@@ -253,18 +266,18 @@ describe("readField", () => {
   };
 
   it("rejects a blank required text field and accepts a blank optional one", () => {
-    expect(readField(text, "   ", undefined)).toEqual({
+    assert.deepEqual(readField(text, "   ", undefined), {
       ok: false,
       error: "Required",
     });
-    expect(readField({ ...text, optional: true }, "", undefined)).toEqual({
+    assert.deepEqual(readField({ ...text, optional: true }, "", undefined), {
       ok: true,
       value: "",
     });
   });
 
   it("returns text exactly as typed, keeping leading and trailing whitespace", () => {
-    expect(readField(text, "    indented code\n", undefined)).toEqual({
+    assert.deepEqual(readField(text, "    indented code\n", undefined), {
       ok: true,
       value: "    indented code\n",
     });
@@ -280,11 +293,11 @@ describe("readField", () => {
 
   it("sends a picked date as plain ISO and rejects a missing required date", () => {
     const picked = new Date("2026-10-04T09:30:00.000Z");
-    expect(readField(date, picked, undefined)).toEqual({
+    assert.deepEqual(readField(date, picked, undefined), {
       ok: true,
       value: "2026-10-04T09:30:00.000Z",
     });
-    expect(readField(date, null, undefined)).toEqual({
+    assert.deepEqual(readField(date, null, undefined), {
       ok: false,
       error: "Required",
     });

@@ -1,12 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ChoiceEffect } from "./types";
+import type { ChoiceEffect } from "./types.ts";
 
-export interface SuggesterItem {
+interface SuggesterItem {
   title: string;
   value: string;
 }
 
-export interface CheckboxItem {
+interface CheckboxItem {
   title: string;
   value: string;
   checked: boolean;
@@ -101,13 +101,13 @@ export interface DoneResult {
   file?: string;
 }
 
-export type SessionEvent =
+type SessionEvent =
   | { kind: "prompt"; requestId: string; prompt: PromptSpec }
   | { kind: "done"; result: DoneResult }
   | { kind: "error"; error: string }
   | { kind: "idle" };
 
-export type RunEvent = Exclude<SessionEvent, { kind: "idle" }>;
+type RunEvent = Exclude<SessionEvent, { kind: "idle" }>;
 
 type WireEvent =
   | Exclude<SessionEvent, { kind: "prompt" }>
@@ -165,7 +165,7 @@ function url(s: InteractiveSession, path: string): string {
   return `http://${s.host}:${s.port}${path}?session=${encodeURIComponent(s.sessionId)}&token=${encodeURIComponent(s.token)}`;
 }
 
-export async function nextEvent(
+async function nextEvent(
   s: InteractiveSession,
   signal?: AbortSignal,
 ): Promise<RunEvent> {

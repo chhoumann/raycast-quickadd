@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { ARGUMENT_PLACEHOLDER, quicklinkWithArgument } from "./quicklink";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ARGUMENT_PLACEHOLDER, quicklinkWithArgument } from "./quicklink.ts";
 
 const COMMAND = "raycast://extensions/me/quickadd/run-choice";
 
@@ -22,7 +23,7 @@ describe("quicklinkWithArgument", () => {
   it("hands the argument to the command as the context's value", () => {
     const text = `idea & plan #tag [[Note]] "quoted" back\\slash æøå 💡`;
     const link = fill(quicklinkWithArgument(COMMAND, context), text);
-    expect(link.startsWith(`${COMMAND}?context=`)).toBe(true);
-    expect(launchContext(link)).toEqual({ ...context, value: text });
+    assert.equal(link.startsWith(`${COMMAND}?context=`), true);
+    assert.deepEqual(launchContext(link), { ...context, value: text });
   });
 });

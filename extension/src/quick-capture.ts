@@ -1,9 +1,9 @@
-import { LaunchProps } from "@raycast/api";
-import { CaptureContext, capture } from "./lib/capture";
+import type { LaunchProps } from "@raycast/api";
+import { type CaptureContext, capture } from "./lib/capture.ts";
 
 export default function QuickCapture(
   props: LaunchProps<{
-    arguments: { text: string };
+    arguments: Arguments.QuickCapture;
     launchContext?: CaptureContext;
   }>,
 ) {

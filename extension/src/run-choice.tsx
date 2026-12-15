@@ -22,32 +22,28 @@ import {
   useFrecencySorting,
 } from "@raycast/utils";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import {
-  obsidianOpenUrl,
-  prepareVault,
-  runChoice,
-  startInteractive,
-} from "./lib/obsidianCli";
-import { CurrentNotePicker } from "./completion-pickers";
+import { prepareVault, runChoice, startInteractive } from "./lib/obsidian.ts";
+import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
+import { CurrentNotePicker } from "./completion-pickers.tsx";
 import {
   type CurrentNote,
   asksForCurrentNote,
   currentFor,
-} from "./lib/current-note";
-import { choiceIcon } from "./lib/format";
-import { quicklinkWithArgument } from "./lib/quicklink";
+} from "./lib/current-note.ts";
+import { choiceIcon } from "./lib/format.ts";
+import { quicklinkWithArgument } from "./lib/quicklink.ts";
 import {
   STALL_MS,
   InteractiveSessionView,
   runningChrome,
-} from "./interactive-session";
+} from "./interactive-session.tsx";
 import {
   type DoneResult,
   type InteractiveSession,
   doneMessage,
   firstEvent,
-} from "./lib/interactive";
-import type { ChoiceSummary } from "./lib/types";
+} from "./lib/interactive.ts";
+import type { ChoiceSummary } from "./lib/types.ts";
 import {
   NO_QUICKADD_VAULT,
   OBSIDIAN_MISSING,
@@ -58,7 +54,7 @@ import {
   readRegistry,
   sameNameConflict,
   vaultsWithQuickAdd,
-} from "./lib/vaults";
+} from "./lib/vaults.ts";
 
 interface RunChoiceContext {
   vaultPath?: string;

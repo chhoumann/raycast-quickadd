@@ -10,13 +10,13 @@ import {
 } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
 import { useEffect, useRef, useState } from "react";
-import { FieldControl, customItemId } from "./form-field";
+import { FieldControl, customItemId } from "./form-field.tsx";
 import {
   type FieldSpec,
   fieldSpecFromForm,
   fieldSpecFromPrompt,
   readField,
-} from "./lib/fields";
+} from "./lib/fields.ts";
 import {
   type Handoff,
   type InteractiveSession,
@@ -28,9 +28,9 @@ import {
   type SessionState,
   driveSession,
   initialState,
-} from "./lib/interactive";
-import { obsidianOpenUrl } from "./lib/obsidianCli";
-import type { Vault } from "./lib/vaults";
+} from "./lib/interactive.ts";
+import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
+import type { Vault } from "./lib/vaults.ts";
 
 export const STALL_MS = 3000;
 

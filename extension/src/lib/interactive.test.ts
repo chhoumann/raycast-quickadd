@@ -1,7 +1,8 @@
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
 import {
   type Handoff,
   type InteractiveSession,
@@ -9,7 +10,7 @@ import {
   doneMessage,
   driveSession,
   firstEvent,
-} from "./interactive";
+} from "./interactive.ts";
 
 let server: Server | undefined;
 
@@ -79,18 +80,18 @@ function drive(session: InteractiveSession, handoff?: Handoff) {
 }
 
 describe("driveSession", () => {
-  it("aborts the run when the user cancels while no prompt is open", async () => {
+  it("aborts the run when the user cancels while no prompt is open", async (t) => {
     const { session, requests } = await promptServer();
     const { driver, states } = drive(session);
-    await vi.waitFor(() => expect(requests).toContain("GET /poll"));
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
 
     driver.cancel();
 
-    await vi.waitFor(() => expect(requests).toContain("POST /abort"));
-    expect(states).toEqual([{ state: "cancelled" }]);
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
+    assert.deepEqual(states, [{ state: "cancelled" }]);
   });
 
-  it("aborts the run when the view goes away mid-work", async () => {
+  it("aborts the run when the view goes away mid-work", async (t) => {
     const { session, requests } = await promptServer();
     const { driver } = drive(session, {
       kind: "prompt",
@@ -100,14 +101,14 @@ describe("driveSession", () => {
       },
     });
     driver.answer(true);
-    await vi.waitFor(() => expect(requests).toContain("POST /reply"));
+    await t.waitFor(() => assert.ok(requests.includes("POST /reply")));
 
     driver.cancelQuietly();
 
-    await vi.waitFor(() => expect(requests).toContain("POST /abort"));
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
   });
 
-  it("aborts the run and stops polling when a reply cannot be sent", async () => {
+  it("aborts the run and stops polling when a reply cannot be sent", async (t) => {
     const { session, requests } = await promptServer([], { dropReplies: true });
     const { driver, states } = drive(session, {
       kind: "prompt",
@@ -116,21 +117,22 @@ describe("driveSession", () => {
         prompt: { type: "confirm", header: "Proceed?" },
       },
     });
-    await vi.waitFor(() => expect(requests).toContain("GET /poll"));
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
 
     driver.answer(true);
 
-    await vi.waitFor(() => expect(requests).toContain("POST /abort"));
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
     const pollsAtAbort = requests.filter((r) => r === "GET /poll").length;
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(requests.filter((r) => r === "POST /abort")).toHaveLength(1);
-    expect(requests.filter((r) => r === "GET /poll")).toHaveLength(
+    assert.equal(requests.filter((r) => r === "POST /abort").length, 1);
+    assert.equal(
+      requests.filter((r) => r === "GET /poll").length,
       pollsAtAbort,
     );
-    expect(states.at(-1)).toMatchObject({ state: "failed" });
+    assert.partialDeepStrictEqual(states.at(-1), { state: "failed" });
   });
 
-  it("fails with the server's reason and aborts when it rejects a reply", async () => {
+  it("fails with the server's reason and aborts when it rejects a reply", async (t) => {
     const { session, requests } = await promptServer([], {
       rejectReply: { status: 400, body: { ok: false, error: "too long" } },
     });
@@ -141,21 +143,22 @@ describe("driveSession", () => {
         prompt: { type: "input", header: "Note", multiline: false },
       },
     });
-    await vi.waitFor(() => expect(requests).toContain("GET /poll"));
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
 
     driver.answer("draft");
 
-    await vi.waitFor(() => expect(requests).toContain("POST /abort"));
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
     const pollsAtAbort = requests.filter((r) => r === "GET /poll").length;
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(requests.filter((r) => r === "POST /abort")).toHaveLength(1);
-    expect(requests.filter((r) => r === "GET /poll")).toHaveLength(
+    assert.equal(requests.filter((r) => r === "POST /abort").length, 1);
+    assert.equal(
+      requests.filter((r) => r === "GET /poll").length,
       pollsAtAbort,
     );
-    expect(states.at(-1)).toEqual({ state: "failed", message: "too long" });
+    assert.deepEqual(states.at(-1), { state: "failed", message: "too long" });
   });
 
-  it("turns a prompt type this version does not know into an unknown prompt", async () => {
+  it("turns a prompt type this version does not know into an unknown prompt", async (t) => {
     const { session } = await promptServer([
       {
         kind: "prompt",
@@ -164,8 +167,8 @@ describe("driveSession", () => {
       },
     ]);
     const { driver, states } = drive(session);
-    await vi.waitFor(() =>
-      expect(states).toEqual([
+    await t.waitFor(() =>
+      assert.deepEqual(states, [
         {
           state: "prompt",
           pending: {
@@ -178,7 +181,7 @@ describe("driveSession", () => {
     driver.cancelQuietly();
   });
 
-  it("takes over the poll of a run that raised nothing in time", async () => {
+  it("takes over the poll of a run that raised nothing in time", async (t) => {
     const { session, emit } = await promptServer();
     const first = await firstEvent(session, 50);
     if (first.kind !== "poll")
@@ -191,8 +194,8 @@ describe("driveSession", () => {
     });
     const { driver, states } = drive(session, first);
 
-    await vi.waitFor(() =>
-      expect(states).toEqual([
+    await t.waitFor(() =>
+      assert.deepEqual(states, [
         {
           state: "prompt",
           pending: {
@@ -205,7 +208,7 @@ describe("driveSession", () => {
     driver.cancelQuietly();
   });
 
-  it("closes the handed-over poll and aborts the run on cancel", async () => {
+  it("closes the handed-over poll and aborts the run on cancel", async (t) => {
     const { session, requests, dropped } = await promptServer();
     const first = await firstEvent(session, 50);
     if (first.kind !== "poll")
@@ -214,47 +217,51 @@ describe("driveSession", () => {
 
     driver.cancel();
 
-    await vi.waitFor(() => expect(dropped).toContain("GET /poll"));
-    await vi.waitFor(() => expect(requests).toContain("POST /abort"));
+    await t.waitFor(() => assert.ok(dropped.includes("GET /poll")));
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
   });
 
-  it("sends no abort after the run is done", async () => {
+  it("sends no abort after the run is done", async (t) => {
     const { session, requests } = await promptServer([
       { kind: "done", result: { ok: true } },
     ]);
     const { driver, states } = drive(session);
-    await vi.waitFor(() =>
-      expect(states).toEqual([{ state: "done", result: { ok: true } }]),
+    await t.waitFor(() =>
+      assert.deepEqual(states, [{ state: "done", result: { ok: true } }]),
     );
 
     driver.cancel();
     driver.cancelQuietly();
 
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(requests).toEqual(["GET /poll"]);
-    expect(states).toEqual([{ state: "done", result: { ok: true } }]);
+    assert.deepEqual(requests, ["GET /poll"]);
+    assert.deepEqual(states, [{ state: "done", result: { ok: true } }]);
   });
 });
 
 describe("doneMessage", () => {
   it("names the file the run created", () => {
-    expect(
+    assert.equal(
       doneMessage("New note", { effect: "created", file: "Output/A.md" }),
-    ).toBe("Created Output/A.md");
+      "Created Output/A.md",
+    );
   });
 
   it("names the file the run added to", () => {
-    expect(
+    assert.equal(
       doneMessage("Log", { effect: "changed", file: "Output/Inbox.md" }),
-    ).toBe("Added to Output/Inbox.md");
+      "Added to Output/Inbox.md",
+    );
   });
 
   it("names the choice when the file did not change or the effect is unknown", () => {
-    expect(
+    assert.equal(
       doneMessage("Log", { effect: "unchanged", file: "Output/Inbox.md" }),
-    ).toBe("Ran Log");
-    expect(doneMessage("Macro", { effect: "unknown" })).toBe("Ran Macro");
-    expect(doneMessage("Old QuickAdd", { file: "Output/A.md" })).toBe(
+      "Ran Log",
+    );
+    assert.equal(doneMessage("Macro", { effect: "unknown" }), "Ran Macro");
+    assert.equal(
+      doneMessage("Old QuickAdd", { file: "Output/A.md" }),
       "Ran Old QuickAdd",
     );
   });

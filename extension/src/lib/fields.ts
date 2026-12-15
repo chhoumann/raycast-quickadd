@@ -1,4 +1,4 @@
-import type { FormField, PromptSpec } from "./interactive";
+import type { FormField, PromptSpec } from "./interactive.ts";
 
 interface FieldBase {
   id: string;
@@ -8,7 +8,7 @@ interface FieldBase {
   description?: string;
 }
 
-export interface Option {
+interface Option {
   value: string;
   title: string;
 }
@@ -196,7 +196,7 @@ export function fieldSpecFromPrompt(
   }
 }
 
-export type FieldRead =
+type FieldRead =
   { ok: true; value: string | string[] } | { ok: false; error: string };
 
 const REQUIRED: FieldRead = { ok: false, error: "Required" };

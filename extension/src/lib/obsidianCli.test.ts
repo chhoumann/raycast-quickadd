@@ -1,77 +1,58 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareVault, runChoice } from "./obsidianCli";
-import { vaultAt } from "./vaults";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createObsidianCli } from "./obsidianCli.ts";
+import { vaultAt } from "./vaults.ts";
 
-const prefs = vi.hoisted(() => ({ cliPath: "/nonexistent/obsidian" }));
-const cli = vi.hoisted(() => ({
-  stdout: "",
-  args: [] as string[],
-  /** Set to make the CLI exit nonzero with this output. */
-  failure: undefined as { stdout?: string; stderr?: string } | undefined,
-}));
-
-vi.mock("@raycast/api", () => ({ getPreferenceValues: () => prefs }));
-
-vi.mock("node:child_process", () => ({
-  execFile: (file: string, ...rest: unknown[]) => {
-    const callback = rest.at(-1) as (error: Error | null, out?: object) => void;
-    if (file === "open")
-      callback(new Error("No application knows how to open the URL"));
-    else if (cli.failure)
-      callback(Object.assign(new Error("Command failed"), cli.failure));
-    else {
-      cli.args = rest[0] as string[];
-      callback(null, { stdout: cli.stdout });
-    }
-  },
-}));
-
-beforeEach(() => {
-  cli.stdout = "";
-  cli.args = [];
-  cli.failure = undefined;
-});
+const vault = vaultAt("/Users/me/notes");
+const registry = {
+  cliEnabled: true,
+  vaults: [{ path: vault.path, open: true }],
+};
+const cliPath = () => process.execPath;
 
 describe("runChoice", () => {
-  const vault = vaultAt("/Users/me/notes");
-
   it("names the current note only when the caller picked one", async () => {
-    prefs.cliPath = process.execPath;
-    cli.stdout = '{"ok":true}';
+    const calls: string[][] = [];
+    const { runChoice } = createObsidianCli(cliPath, async (_, args) => {
+      calls.push(args);
+      return { stdout: '{"ok":true}' };
+    });
     await runChoice(vault, "inbox", { current: "none" });
-    expect(cli.args).toContain("current=none");
+    assert.ok(calls[0].includes("current=none"));
     await runChoice(vault, "inbox");
-    expect(cli.args.some((arg) => arg.startsWith("current"))).toBe(false);
+    assert.ok(!calls[1].some((arg) => arg.startsWith("current")));
   });
 });
 
 describe("a run the CLI could not deliver", () => {
-  const vault = vaultAt("/Users/me/notes");
-
   it("says Obsidian is not running when the CLI finds no Obsidian", async () => {
-    prefs.cliPath = process.execPath;
-    cli.failure = {
-      stderr:
-        "The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again.\n",
-    };
-    await expect(runChoice(vault, "inbox")).rejects.toThrow(
-      /^Obsidian is not running\.$/,
-    );
+    const { runChoice } = createObsidianCli(cliPath, async () => {
+      throw {
+        stderr:
+          "The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again.\n",
+      };
+    });
+    await assert.rejects(runChoice(vault, "inbox"), {
+      message: "Obsidian is not running.",
+    });
   });
 
   it("names QuickAdd when the vault has no handler for the command", async () => {
-    prefs.cliPath = process.execPath;
-    cli.stdout =
-      'Error: Command "quickadd:run" not found. It may require a plugin to be enabled.\n';
-    await expect(runChoice(vault, "inbox")).rejects.toThrow(
-      /^QuickAdd did not answer in notes\. It may still be loading, or it may need an update\.$/,
-    );
+    const { runChoice } = createObsidianCli(cliPath, async () => ({
+      stdout:
+        'Error: Command "quickadd:run" not found. It may require a plugin to be enabled.\n',
+    }));
+    await assert.rejects(runChoice(vault, "inbox"), {
+      message:
+        "QuickAdd did not answer in notes. It may still be loading, or it may need an update.",
+    });
   });
 
   it("returns QuickAdd's own answer from a run that exited nonzero", async () => {
-    prefs.cliPath = process.execPath;
-    cli.failure = { stdout: '{"ok":false,"error":"Choice inbox not found"}\n' };
-    await expect(runChoice(vault, "inbox")).resolves.toEqual({
+    const { runChoice } = createObsidianCli(cliPath, async () => {
+      throw { stdout: '{"ok":false,"error":"Choice inbox not found"}\n' };
+    });
+    assert.deepEqual(await runChoice(vault, "inbox"), {
       ok: false,
       error: "Choice inbox not found",
     });
@@ -79,36 +60,27 @@ describe("a run the CLI could not deliver", () => {
 });
 
 describe("prepareVault", () => {
-  const vault = vaultAt("/Users/me/notes");
-
   it("says Obsidian is missing on a Mac with no vault list", async () => {
-    await expect(prepareVault(vault, undefined)).resolves.toEqual({
-      ok: false,
-      message: expect.stringContaining("Obsidian has not been set up"),
-    });
+    const { prepareVault } = createObsidianCli(cliPath);
+    const result = await prepareVault(vault, undefined);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /Obsidian has not been set up/);
   });
-
   it("reports a CLI path preference that points nowhere instead of throwing", async () => {
-    prefs.cliPath = "/nonexistent/obsidian";
-    await expect(
-      prepareVault(vault, {
-        cliEnabled: true,
-        vaults: [{ path: vault.path, open: true }],
-      }),
-    ).resolves.toEqual({
-      ok: false,
-      message: expect.stringContaining("Obsidian CLI not found"),
-    });
+    const { prepareVault } = createObsidianCli(() => "/nonexistent/obsidian");
+    const result = await prepareVault(vault, registry);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /Obsidian CLI not found/);
   });
-
   it("reports a vault that macOS cannot open instead of throwing", async () => {
-    prefs.cliPath = process.execPath;
-    await expect(
-      prepareVault(vault, {
-        cliEnabled: true,
-        vaults: [{ path: vault.path, open: false }],
-      }),
-    ).resolves.toEqual({
+    const { prepareVault } = createObsidianCli(cliPath, async () => {
+      throw new Error("No application knows how to open the URL");
+    });
+    const result = await prepareVault(vault, {
+      ...registry,
+      vaults: [{ path: vault.path, open: false }],
+    });
+    assert.deepEqual(result, {
       ok: false,
       message: "No application knows how to open the URL",
     });

@@ -5,22 +5,37 @@
   "description": "Run QuickAdd choices, captures, and templates in your Obsidian vault straight from Raycast.",
   "icon": "icon.png",
   "author": "christian_bager_bach_houmann",
-  "categories": ["Productivity", "Applications"],
+  "categories": [
+    "Productivity",
+    "Applications"
+  ],
   "license": "MIT",
-  "platforms": ["macOS"],
+  "platforms": [
+    "macOS"
+  ],
   "commands": [
     {
       "name": "run-choice",
       "title": "Run QuickAdd Choice",
       "description": "Browse and run any QuickAdd choice, filling its inputs in Raycast. Pin a choice as a Quicklink to give it its own hotkey.",
-      "keywords": ["obsidian", "capture", "note", "template", "macro"],
+      "keywords": [
+        "obsidian",
+        "capture",
+        "note",
+        "template",
+        "macro"
+      ],
       "mode": "view"
     },
     {
       "name": "quick-capture",
       "title": "Quick Capture",
       "description": "Capture text to your vault through a QuickAdd capture choice without leaving Raycast.",
-      "keywords": ["obsidian", "capture", "note"],
+      "keywords": [
+        "obsidian",
+        "capture",
+        "note"
+      ],
       "mode": "no-view",
       "arguments": [
         {
@@ -45,7 +60,11 @@
       "name": "capture-selection",
       "title": "Capture Selection",
       "description": "Capture the selected text to your vault through a QuickAdd capture choice.",
-      "keywords": ["obsidian", "capture", "note"],
+      "keywords": [
+        "obsidian",
+        "capture",
+        "note"
+      ],
       "mode": "no-view",
       "preferences": [
         {
@@ -62,7 +81,11 @@
       "name": "capture-clipboard",
       "title": "Capture Clipboard",
       "description": "Capture the clipboard text to your vault through a QuickAdd capture choice.",
-      "keywords": ["obsidian", "capture", "note"],
+      "keywords": [
+        "obsidian",
+        "capture",
+        "note"
+      ],
       "mode": "no-view",
       "preferences": [
         {
@@ -103,15 +126,17 @@
     "@types/react": "19.3.0",
     "eslint": "^10.16.0",
     "prettier": "^3.10.2",
-    "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "typescript": "^6.0.3"
   },
   "scripts": {
     "dev": "ray develop",
     "build": "ray build -e dist",
     "lint": "ray lint",
     "fix-lint": "ray lint --fix",
-    "test": "vitest run",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/**/*.test.ts\"",
     "publish": "ray publish"
+  },
+  "engines": {
+    "node": ">=22.22.2"
   }
 }

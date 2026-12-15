@@ -1,15 +1,15 @@
 import { Toast, getPreferenceValues, showToast } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
-import { doneMessage } from "./interactive";
-import { prepareVault, runChoice } from "./obsidianCli";
-import { resolveCaptureChoice } from "./capture-choice";
-import { headlessCurrentNote } from "./current-note";
+import { doneMessage } from "./interactive.ts";
+import { prepareVault, runChoice } from "./obsidian.ts";
+import { resolveCaptureChoice } from "./capture-choice.ts";
+import { headlessCurrentNote } from "./current-note.ts";
 import {
   NO_QUICKADD_VAULT,
   OBSIDIAN_MISSING,
   chooseVault,
   readRegistry,
-} from "./vaults";
+} from "./vaults.ts";
 
 export interface CaptureContext {
   vaultPath?: string;

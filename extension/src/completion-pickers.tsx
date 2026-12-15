@@ -1,15 +1,11 @@
 import { Action, ActionPanel, Icon, Keyboard, List } from "@raycast/api";
 import { showFailureToast, usePromise } from "@raycast/utils";
 import { useEffect } from "react";
-import { type CurrentNote, noteItems } from "./lib/current-note";
-import {
-  type LinkItem,
-  type TagItem,
-  suggestLinks,
-  suggestTags,
-} from "./lib/suggest";
-import type { ChoiceSummary } from "./lib/types";
-import type { Vault } from "./lib/vaults";
+import { type CurrentNote, noteItems } from "./lib/current-note.ts";
+import { type LinkItem, type TagItem } from "./lib/suggest.ts";
+import { suggestLinks, suggestTags } from "./lib/obsidian.ts";
+import type { ChoiceSummary } from "./lib/types.ts";
+import type { Vault } from "./lib/vaults.ts";
 
 interface PickerProps<T> {
   vault: Vault;

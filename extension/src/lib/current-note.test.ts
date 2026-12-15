@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { currentFor, headlessCurrentNote, noteItems } from "./current-note";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { currentFor, headlessCurrentNote, noteItems } from "./current-note.ts";
 
 describe("noteItems", () => {
   it("keeps each note once and drops aliases and attachments", () => {
@@ -10,45 +11,51 @@ describe("noteItems", () => {
       { text: "Board.canvas", path: "Board.canvas" },
       { text: "Plan", path: "Plan.md" },
     ];
-    expect(noteItems(links).map((item) => item.path)).toEqual([
-      "People/Ada Lovelace.md",
-      "Plan.md",
-    ]);
+    assert.deepEqual(
+      noteItems(links).map((item) => item.path),
+      ["People/Ada Lovelace.md", "Plan.md"],
+    );
   });
 });
 
 describe("headlessCurrentNote", () => {
   it("refuses a choice that needs a current note", () => {
-    expect(() =>
-      headlessCurrentNote({ name: "Log to note", currentNote: "required" }),
-    ).toThrow(
-      /^Log to note needs a current note\. Run it from Run QuickAdd Choice\.$/,
+    assert.throws(
+      () =>
+        headlessCurrentNote({ name: "Log to note", currentNote: "required" }),
+      {
+        message:
+          /^Log to note needs a current note\. Run it from Run QuickAdd Choice\.$/,
+      },
     );
   });
 
   it("runs a choice that can do without one with no current note", () => {
-    expect(
+    assert.equal(
       headlessCurrentNote({ name: "Inbox", currentNote: "optional" }),
-    ).toBe("none");
+      "none",
+    );
   });
 
   it("sends none when the choice does not use the current note, so the active tab is never read", () => {
-    expect(headlessCurrentNote({ name: "Inbox", currentNote: "none" })).toBe(
+    assert.equal(
+      headlessCurrentNote({ name: "Inbox", currentNote: "none" }),
       "none",
     );
   });
 
   it("sends nothing to a QuickAdd that does not report currentNote", () => {
-    expect(headlessCurrentNote({ name: "Inbox" })).toBe(undefined);
+    assert.equal(headlessCurrentNote({ name: "Inbox" }), undefined);
   });
 });
 
 describe("currentFor", () => {
   it("passes the pick through and defaults to none", () => {
-    expect(
+    assert.equal(
       currentFor({ name: "A", currentNote: "required" }, "Notes/X.md"),
-    ).toBe("Notes/X.md");
-    expect(currentFor({ name: "A", currentNote: "none" })).toBe("none");
-    expect(currentFor({ name: "A" })).toBe(undefined);
+      "Notes/X.md",
+    );
+    assert.equal(currentFor({ name: "A", currentNote: "none" }), "none");
+    assert.equal(currentFor({ name: "A" }), undefined);
   });
 });
