@@ -36,8 +36,8 @@ export function readRegistry(
     const raw = JSON.parse(readFileSync(file, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       return unreadable;
-    const entries = raw.vaults ?? {};
-    if (typeof entries !== "object" || Array.isArray(entries))
+    const { vaults: entries = {} } = raw;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries))
       return unreadable;
     const vaults: Registry["vaults"] = [];
     for (const entry of Object.values(entries) as {
@@ -202,9 +202,11 @@ export async function ensureVaultReady(
       };
     }
     if (state === "closed" && !opened) {
+      const timeout = remaining();
+      if (timeout <= 0) break;
       await deps.open(
         `obsidian://open?vault=${encodeURIComponent(vault.name)}`,
-        remaining(),
+        timeout,
       );
       opened = true;
     }

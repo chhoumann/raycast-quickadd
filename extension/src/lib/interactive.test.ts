@@ -268,6 +268,7 @@ describe("driveSession", () => {
     const first = await firstEvent(session, 50);
     if (first.kind !== "poll")
       throw new Error(`expected a poll, got ${first.kind}`);
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
     const { driver } = drive(session, first);
 
     driver.cancel();

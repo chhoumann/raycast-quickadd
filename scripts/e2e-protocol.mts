@@ -211,6 +211,7 @@ const checks: Array<[name: string, check: () => Promise<void>]> = [
     async () => {
       const registry = readRegistry();
       if (!registry) throw new Error("Obsidian has no vault list");
+      if ("error" in registry) throw new Error(registry.error);
       const ready = await ensureVaultReady(
         vaultAt(fileURLToPath(VAULT_DIR)),
         {
@@ -218,7 +219,8 @@ const checks: Array<[name: string, check: () => Promise<void>]> = [
           open: async (url) => {
             throw new Error(`asked to open ${url}`);
           },
-          runCli: async (args) => execFileSync(CLI, args, { encoding: "utf8" }),
+          runCli: async (args, timeout) =>
+            execFileSync(CLI, args, { encoding: "utf8", timeout }),
           sleep: (ms) => sleep(ms),
           now: Date.now,
         },

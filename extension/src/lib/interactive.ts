@@ -101,7 +101,7 @@ export interface DoneResult {
   file?: string;
 }
 
-type SessionEvent =
+export type SessionEvent =
   | { kind: "prompt"; requestId: string; prompt: PromptSpec }
   | { kind: "done"; result: DoneResult }
   | { kind: "error"; error: string }

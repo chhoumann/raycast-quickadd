@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { type TestContext, describe, it } from "node:test";
 import {
   type ReadyDeps,
   type Registry,
@@ -14,11 +14,11 @@ import {
   vaultsWithQuickAdd,
 } from "./vaults.ts";
 
-let fixture: string;
-beforeEach(() => {
-  fixture = mkdtempSync(join(tmpdir(), "quickadd-vaults-"));
-});
-afterEach(() => rmSync(fixture, { recursive: true }));
+function tempDir(t: TestContext) {
+  const path = mkdtempSync(join(tmpdir(), "quickadd-vaults-"));
+  t.after(() => rmSync(path, { recursive: true }));
+  return path;
+}
 
 function writeJson(path: string, value: unknown) {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -27,8 +27,8 @@ function writeJson(path: string, value: unknown) {
 
 describe("readRegistry", () => {
   for (const raw of ["{", "null", '{"vaults":{"bad":{"path":5}}}']) {
-    it(`reports an unreadable vault list for ${raw}`, () => {
-      const file = join(fixture, "obsidian.json");
+    it(`reports an unreadable vault list for ${raw}`, (t) => {
+      const file = join(tempDir(t), "obsidian.json");
       writeFileSync(file, raw);
       assert.deepEqual(readRegistry(file), {
         error:
@@ -37,8 +37,8 @@ describe("readRegistry", () => {
     });
   }
 
-  it("reads the CLI switch and each vault's path and open state", () => {
-    const file = join(fixture, "obsidian.json");
+  it("reads the CLI switch and each vault's path and open state", (t) => {
+    const file = join(tempDir(t), "obsidian.json");
     writeJson(file, {
       vaults: {
         a: { path: "/Users/me/notes/", ts: 1, open: true },
@@ -55,20 +55,20 @@ describe("readRegistry", () => {
     });
   });
 
-  it("treats a registry without the cli flag as CLI off", () => {
-    const file = join(fixture, "obsidian.json");
+  it("treats a registry without the cli flag as CLI off", (t) => {
+    const file = join(tempDir(t), "obsidian.json");
     writeJson(file, { vaults: {} });
     assert.deepEqual(readRegistry(file), { cliEnabled: false, vaults: [] });
   });
 
-  it("has no registry on a Mac where Obsidian never ran", () => {
-    assert.equal(readRegistry(join(fixture, "obsidian.json")), undefined);
+  it("has no registry on a Mac where Obsidian never ran", (t) => {
+    assert.equal(readRegistry(join(tempDir(t), "obsidian.json")), undefined);
   });
 });
 
 describe("vaultsWithQuickAdd", () => {
-  it("keeps only vaults where QuickAdd is installed and enabled", () => {
-    const root = fixture;
+  it("keeps only vaults where QuickAdd is installed and enabled", (t) => {
+    const root = tempDir(t);
     const vault = (name: string, installed: boolean, enabled: string[]) => {
       const path = join(root, name);
       mkdirSync(join(path, ".obsidian"), { recursive: true });

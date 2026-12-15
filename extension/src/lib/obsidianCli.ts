@@ -86,6 +86,7 @@ type Exec = (
   args: string[],
   options: { timeout: number; maxBuffer?: number },
 ) => Promise<{ stdout: string }>;
+
 export function createObsidianCli(
   getCliPath: () => string | undefined,
   exec: Exec = execFileAsync,
@@ -101,7 +102,7 @@ export function createObsidianCli(
     vault: Vault,
     command: string,
     params: Record<string, string | undefined>,
-    value?: unknown,
+    captureValue?: unknown,
   ): Promise<T> {
     const cli = resolveCliPath(getCliPath());
     const args = [`vault=${vault.name}`, command];
@@ -120,11 +121,9 @@ export function createObsidianCli(
       });
       output = stdout.trim();
     } catch (error) {
-      // The CLI exits nonzero on aborted runs but still prints QuickAdd's JSON
-      // envelope (with the actionable error) on stdout, and says on stderr when
-      // it cannot reach Obsidian.
+      // A nonzero exit can still carry QuickAdd’s JSON on stdout.
+      // Never forward execFile’s message, which includes the entire command.
       const failed = error as { stdout?: string; stderr?: string };
-      // execFile's message includes the full command, including capture text.
       output = failed.stdout?.trim() ?? "";
       if (!output) throw transportError(vault, failed.stderr ?? "");
     }
@@ -135,11 +134,17 @@ export function createObsidianCli(
     } catch {
       throw transportError(vault, output);
     }
-    if (typeof response?.ok !== "boolean") throw transportError(vault, output);
+    if (
+      typeof response?.ok !== "boolean" ||
+      (response.error != null && typeof response.error !== "string")
+    )
+      throw transportError(vault, output);
     if (
       response.error &&
       (response.error.includes("vars=") ||
-        (typeof value === "string" && value && response.error.includes(value)))
+        (typeof captureValue === "string" &&
+          captureValue &&
+          response.error.includes(captureValue)))
     ) {
       response.error = "QuickAdd rejected the input.";
     }
