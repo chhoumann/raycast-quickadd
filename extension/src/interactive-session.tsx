@@ -7,8 +7,9 @@ import {
   List,
   open,
   Keyboard,
+  Toast,
+  showToast,
 } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
 import { useEffect, useRef, useState } from "react";
 import { FieldControl, customItemId } from "./form-field.tsx";
 import {
@@ -76,7 +77,9 @@ export function InteractiveSessionView({
           onEnd(state);
         }
         if (state.state === "failed") {
-          showFailureToast(new Error(state.message), {
+          void showToast({
+            style: Toast.Style.Failure,
+            message: state.message,
             title: `${choiceName} failed`,
           });
         }

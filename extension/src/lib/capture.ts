@@ -1,5 +1,4 @@
 import { Toast, getPreferenceValues, showToast } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
 import { doneMessage } from "./interactive.ts";
 import { prepareVault, runChoice } from "./obsidian.ts";
 import { resolveCaptureChoice } from "./capture-choice.ts";
@@ -51,6 +50,10 @@ export async function capture(
     toast.title = doneMessage(choice.name, result);
   } catch (error) {
     await toast.hide();
-    await showFailureToast(error, { title: "Could not capture" });
+    await showToast({
+      style: Toast.Style.Failure,
+      title: "Could not capture",
+      message: error instanceof Error ? error.message : undefined,
+    });
   }
 }

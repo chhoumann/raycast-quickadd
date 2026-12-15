@@ -1,7 +1,9 @@
 import {
   Action,
   ActionPanel,
+  Cache,
   Color,
+  environment,
   Icon,
   Keyboard,
   type LaunchProps,
@@ -16,12 +18,12 @@ import {
   useNavigation,
 } from "@raycast/api";
 import {
-  createDeeplink,
-  showFailureToast,
-  useCachedState,
-  useFrecencySorting,
-} from "@raycast/utils";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { prepareVault, runChoice, startInteractive } from "./lib/obsidian.ts";
 import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
 import { CurrentNotePicker } from "./completion-pickers.tsx";
@@ -31,7 +33,12 @@ import {
   currentFor,
 } from "./lib/current-note.ts";
 import { choiceIcon } from "./lib/format.ts";
-import { quicklinkWithArgument } from "./lib/quicklink.ts";
+import { choiceHistory, recentChoices } from "./lib/recent.ts";
+import {
+  commandLink,
+  withContext,
+  quicklinkWithArgument,
+} from "./lib/quicklink.ts";
 import {
   STALL_MS,
   InteractiveSessionView,
@@ -103,9 +110,8 @@ export default function RunChoiceCommand(
   }
 }
 
-function runChoiceDeeplink(context: RunChoiceContext): string {
-  return createDeeplink({ command: "run-choice", context });
-}
+const RUN_CHOICE = commandLink(environment);
+const cache = new Cache();
 
 /** Says what is wrong and offers the ways out of it. */
 function ProblemView({
@@ -237,7 +243,7 @@ function Gate({
         // Obsidian took focus to open the vault. Reopening this command brings
         // Raycast back, and the new instance finds the vault ready.
         void open(
-          runChoiceDeeplink({
+          withContext(RUN_CHOICE, {
             vaultPath: vault.path,
             choiceId,
             value,
@@ -324,23 +330,10 @@ function ChoiceList({
   onReload: () => void;
 }) {
   const runnable = choices.filter((choice) => choice.runnable);
-  // The hook sorts in place and cannot tell visited items from the rest, so it
-  // gets a copy and the visited ids are kept beside it.
-  const { data: byFrecency, visitItem } = useFrecencySorting([...runnable], {
-    namespace: vault.path,
-  });
-  const [visited, setVisited] = useCachedState<string[]>(
-    `visited-choices:${vault.path}`,
-    [],
-  );
-  const visit = (choice: ChoiceSummary) => {
-    void visitItem(choice);
-    setVisited((ids) => (ids.includes(choice.id) ? ids : [...ids, choice.id]));
-  };
-
-  const recent = byFrecency
-    .filter((choice) => visited.includes(choice.id))
-    .slice(0, 5);
+  const history = choiceHistory(cache, vault.path);
+  const ranks = useSyncExternalStore(cache.subscribe, history.ranks);
+  const visited = useSyncExternalStore(cache.subscribe, history.visited);
+  const recent = recentChoices(choices, ranks, visited);
   const sections = groupByParent(runnable);
 
   const [switchable] = useState(() => {
@@ -388,7 +381,7 @@ function ChoiceList({
             key={`recent-${choice.id}`}
             vault={vault}
             choice={choice}
-            onRun={visit}
+            onRun={history.visit}
             listActions={listActions}
           />
         ))}
@@ -400,7 +393,7 @@ function ChoiceList({
               key={choice.id}
               vault={vault}
               choice={choice}
-              onRun={visit}
+              onRun={history.visit}
               listActions={listActions}
             />
           ))}
@@ -575,7 +568,11 @@ function ChoiceItem({
     } catch (error) {
       await toast.hide();
       if (owner.signal.aborted) return;
-      await showFailureToast(error, { title: `Could not run ${choice.name}` });
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Could not run ${choice.name}`,
+        message: error instanceof Error ? error.message : undefined,
+      });
     }
   }
 
@@ -597,7 +594,11 @@ function ChoiceItem({
       await popToRoot();
     } catch (error) {
       await toast.hide();
-      await showFailureToast(error, { title: `Could not run ${choice.name}` });
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Could not run ${choice.name}`,
+        message: error instanceof Error ? error.message : undefined,
+      });
     }
   }
 
@@ -610,7 +611,7 @@ function ChoiceItem({
     });
   }
   accessories.push({ tag: choice.type });
-  const deeplink = runChoiceDeeplink({
+  const deeplink = withContext(RUN_CHOICE, {
     vaultPath: vault.path,
     choiceId: choice.id,
   });
@@ -660,10 +661,10 @@ function ChoiceItem({
             icon={Icon.TextInput}
             quicklink={{
               name: choice.name,
-              link: quicklinkWithArgument(
-                createDeeplink({ command: "run-choice" }),
-                { vaultPath: vault.path, choiceId: choice.id },
-              ),
+              link: quicklinkWithArgument(RUN_CHOICE, {
+                vaultPath: vault.path,
+                choiceId: choice.id,
+              }),
             }}
           />
           <Action.CopyToClipboard
