@@ -80,6 +80,7 @@ export function LinkPicker({ vault, onPick, onClose }: PickerProps<LinkItem>) {
               <Action
                 title="Try Again"
                 icon={Icon.ArrowClockwise}
+                shortcut={Keyboard.Shortcut.Common.Refresh}
                 onAction={reload}
               />
             </ActionPanel>
@@ -123,6 +124,7 @@ export function TagPicker({ vault, onPick, onClose }: PickerProps<TagItem>) {
               <Action
                 title="Try Again"
                 icon={Icon.ArrowClockwise}
+                shortcut={Keyboard.Shortcut.Common.Refresh}
                 onAction={reload}
               />
             </ActionPanel>
