@@ -1,12 +1,7 @@
 import { Form, useNavigation } from "@raycast/api";
 import { useRef, useState } from "react";
 import { LinkPicker, TagPicker } from "./completion-pickers.tsx";
-import {
-  insertLink,
-  insertTag,
-  linkTriggerAt,
-  tagTriggerAt,
-} from "./lib/completion.ts";
+import { openCompletion } from "./lib/completion.ts";
 import type { FieldSpec } from "./lib/fields.ts";
 import type { Vault } from "./lib/vaults.ts";
 
@@ -66,7 +61,13 @@ function Control({
     case "text":
       return <TextControl {...common} spec={spec} vault={vault} />;
     case "number":
-      return <NumberControl {...common} spec={spec} />;
+      return (
+        <ControlledTextField
+          {...common}
+          placeholder={spec.placeholder ?? "Number"}
+          defaultValue={spec.defaultValue}
+        />
+      );
     case "date":
       return (
         <Form.DatePicker
@@ -102,7 +103,7 @@ function Control({
             ))}
           </Form.Dropdown>
           {spec.allowCustom && (
-            <Form.TextField
+            <ControlledTextField
               id={customItemId(id)}
               title={`${spec.label} (Custom)`}
               placeholder="Overrides the selection above"
@@ -126,7 +127,7 @@ function Control({
             ))}
           </Form.TagPicker>
           {spec.allowCustom && (
-            <Form.TextField
+            <ControlledTextField
               id={customItemId(id)}
               title={`${spec.label} (Custom)`}
               placeholder="Comma-separated values"
@@ -140,22 +141,22 @@ function Control({
 
 // Controlled: Raycast clears an uncontrolled text field when the form
 // re-renders with its error, so a rejected value would vanish.
-function NumberControl({
-  spec,
+function ControlledTextField({
+  defaultValue,
   onChange,
   ...item
 }: {
-  spec: Extract<FieldSpec, { kind: "number" }>;
+  defaultValue?: string;
+  placeholder: string;
   id: string;
   title: string;
   error?: string;
   onChange: () => void;
 }) {
-  const [value, setValue] = useState(spec.defaultValue ?? "");
+  const [value, setValue] = useState(defaultValue ?? "");
   return (
     <Form.TextField
       {...item}
-      placeholder={spec.placeholder ?? "Number"}
       value={value}
       onChange={(next) => {
         onChange();
@@ -187,33 +188,18 @@ function TextControl({
   function handleChange(next: string) {
     onChange();
     setValue(next);
-    const link = linkTriggerAt(value, next);
-    if (link !== undefined) {
-      push(
-        <LinkPicker
-          vault={vault}
-          onClose={focus}
-          onPick={(picked) => {
-            setValue(insertLink(next, link, picked.text));
-            pop();
-          }}
-        />,
-      );
-      return;
-    }
-    const tag = tagTriggerAt(value, next);
-    if (tag !== undefined) {
-      push(
-        <TagPicker
-          vault={vault}
-          onClose={focus}
-          onPick={(picked) => {
-            setValue(insertTag(next, tag, picked.tag));
-            pop();
-          }}
-        />,
-      );
-    }
+    openCompletion(value, next, {
+      push,
+      pop,
+      focus,
+      setValue,
+      link: (pick) => (
+        <LinkPicker vault={vault} onPick={(item) => pick(item.text)} />
+      ),
+      tag: (pick) => (
+        <TagPicker vault={vault} onPick={(item) => pick(item.tag)} />
+      ),
+    });
   }
 
   const props = {

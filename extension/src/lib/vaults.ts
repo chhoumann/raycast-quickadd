@@ -103,9 +103,10 @@ export function chooseVault(
 
 export interface ReadyDeps {
   registry: Registry;
-  open: (url: string, timeout: number) => Promise<void>;
-  /** The CLI's stdout, or "" when it fails (Obsidian still starting). */
-  runCli: (args: string[], timeout: number) => Promise<string>;
+  open: (timeout: number) => Promise<void>;
+  path: (timeout: number) => Promise<string>;
+  list: (timeout: number) => Promise<ListResponse>;
+  quickAddEnabled: (timeout: number) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
 }
@@ -115,7 +116,7 @@ export type Readiness =
   | { ok: false; message: string };
 
 const POLL_MS = 500;
-const OPEN_TIMEOUT_MS = 20_000;
+export const OPEN_TIMEOUT_MS = 20_000;
 
 /**
  * The vault's choices, or how far it got: not answering as itself, answering
@@ -155,34 +156,17 @@ export async function ensureVaultReady(
 
   const deadline = deps.now() + OPEN_TIMEOUT_MS;
   const remaining = () => deadline - deps.now();
-  const cli = (...args: string[]) => {
-    const timeout = remaining();
-    return timeout > 0
-      ? deps.runCli([`vault=${vault.name}`, ...args], timeout)
-      : "";
-  };
   const probe = async (): Promise<Probe> => {
-    const path = (await cli("vault", "info=path")).trim();
+    const timeout = remaining();
+    if (timeout <= 0) return "closed";
+    const path = await deps.path(timeout).catch(() => "");
     if (vaultAt(path).path !== vault.path) return "closed";
-    try {
-      const list = JSON.parse(await cli("quickadd:list")) as ListResponse;
-      if (list.ok === true) return list.choices ?? [];
-      return { error: list.error ?? "no reason given" };
-    } catch {
-      // Not JSON: Obsidian's "command not found", or nothing at all.
-      return "silent";
-    }
-  };
-  /** False only when Obsidian says so. No answer means the vault is still loading. */
-  const quickAddEnabled = async () => {
-    try {
-      const enabled = JSON.parse(
-        await cli("plugins:enabled", "filter=community", "format=json"),
-      ) as { id: string }[];
-      return enabled.some(({ id }) => id === "quickadd");
-    } catch {
-      return true;
-    }
+    const budget = remaining();
+    if (budget <= 0) return "silent";
+    const list = await deps.list(budget).catch(() => undefined);
+    if (!list) return "silent";
+    if (list.ok) return list.choices ?? [];
+    return { error: list.error ?? "no reason given" };
   };
 
   let opened = false;
@@ -195,7 +179,13 @@ export async function ensureVaultReady(
         message: `QuickAdd could not list the choices in ${vault.name}: ${state.error}`,
       };
     }
-    if (state === "silent" && !(await quickAddEnabled())) {
+    // An unavailable plugin list is inconclusive while Obsidian starts.
+    const budget = remaining();
+    if (
+      state === "silent" &&
+      budget > 0 &&
+      !(await deps.quickAddEnabled(budget).catch(() => true))
+    ) {
       return {
         ok: false,
         message: `QuickAdd is not enabled in ${vault.name}. Turn it on in Obsidian under Settings → Community plugins.`,
@@ -204,10 +194,7 @@ export async function ensureVaultReady(
     if (state === "closed" && !opened) {
       const timeout = remaining();
       if (timeout <= 0) break;
-      await deps.open(
-        `obsidian://open?vault=${encodeURIComponent(vault.name)}`,
-        timeout,
-      );
+      await deps.open(timeout);
       opened = true;
     }
     const delay = Math.min(POLL_MS, remaining());

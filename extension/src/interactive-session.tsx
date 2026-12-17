@@ -10,7 +10,7 @@ import {
   Toast,
   showToast,
 } from "@raycast/api";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useSyncExternalStore, useState } from "react";
 import { FieldControl, customItemId } from "./form-field.tsx";
 import {
   type FieldSpec,
@@ -24,11 +24,9 @@ import {
   type PendingPrompt,
   type PromptSpec,
   type ReplyValue,
-  type SessionDriver,
   type SessionEnd,
   type SessionState,
-  driveSession,
-  initialState,
+  sessionStore,
 } from "./lib/interactive.ts";
 import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
 import type { Vault } from "./lib/vaults.ts";
@@ -60,48 +58,30 @@ export function InteractiveSessionView({
   handoff?: Handoff;
   onEnd: (end: SessionEnd) => void;
 }) {
-  const [phase, setPhase] = useState(() => initialState(handoff));
-  const [stalled, setStalled] = useState(handoff?.kind === "poll");
-  const driverRef = useRef<SessionDriver | null>(null);
-
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    driverRef.current ??= driveSession(session, {
-      handoff,
-      onChange: (state) => {
-        if (!mounted.current) return;
-        setPhase(state);
-        setStalled(false);
-        if (state.state === "done" || state.state === "cancelled") {
-          onEnd(state);
-        }
-        if (state.state === "failed") {
-          void showToast({
-            style: Toast.Style.Failure,
-            message: state.message,
-            title: `${choiceName} failed`,
-          });
-        }
-      },
-    });
-    return () => {
-      mounted.current = false;
-      // StrictMode immediately reuses the driver on its second effect.
-      queueMicrotask(() => {
-        if (!mounted.current) driverRef.current?.cancelQuietly();
-      });
-    };
-  }, [session]);
-
+  const [store] = useState(() =>
+    sessionStore(session, handoff, (end) => {
+      if (end.state === "failed") {
+        void showToast({
+          style: Toast.Style.Failure,
+          message: end.message,
+          title: `${choiceName} failed`,
+        });
+      } else onEnd(end);
+    }),
+  );
+  const phase = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [stalledPhase, setStalledPhase] = useState<SessionState | undefined>(
+    handoff?.kind === "poll" ? phase : undefined,
+  );
+  const stalled = stalledPhase === phase;
   const waiting = phase.state === "connecting" || phase.state === "working";
   useEffect(() => {
     if (stalled || !waiting) return;
-    const timer = setTimeout(() => setStalled(true), STALL_MS);
+    const timer = setTimeout(() => setStalledPhase(phase), STALL_MS);
     return () => clearTimeout(timer);
-  }, [phase, stalled]);
+  }, [phase, stalled, waiting]);
 
-  const onCancel = () => driverRef.current?.cancel();
+  const onCancel = store.cancel;
 
   if (phase.state === "prompt") {
     return (
@@ -110,7 +90,7 @@ export function InteractiveSessionView({
         pending={phase.pending}
         vault={vault}
         choiceName={choiceName}
-        onAnswer={(value) => driverRef.current?.answer(value)}
+        onAnswer={store.answer}
         onCancel={onCancel}
       />
     );

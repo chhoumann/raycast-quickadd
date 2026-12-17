@@ -27,3 +27,25 @@ describe("suggestTags", () => {
     });
   });
 });
+
+it("bounds both picker requests and forwards the picker signal", async () => {
+  const { signal } = new AbortController();
+  const calls: { timeout: number; signal?: AbortSignal }[] = [];
+  const suggestions = createSuggestions(
+    createObsidianCli(
+      () => process.execPath,
+      async (_, _args, options) => {
+        calls.push(options);
+        return { stdout: '{"ok":true,"items":[]}' };
+      },
+    ),
+  );
+  const vault = vaultAt("/notes");
+  await suggestions.suggestLinks(vault, signal);
+  await suggestions.suggestTags(vault, signal);
+  assert.deepEqual(
+    calls.map((c) => c.timeout),
+    [20_000, 20_000],
+  );
+  for (const call of calls) assert.equal(call.signal, signal);
+});

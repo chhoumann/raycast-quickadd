@@ -136,3 +136,80 @@ it("removes capture text echoed by a QuickAdd error", async () => {
   assert.equal(result.ok, false);
   assert.doesNotMatch(result.error ?? "", /private text/);
 });
+
+it("shares the CLI buffer, deadline and cancellation across readiness probes", async () => {
+  const { signal } = new AbortController();
+  const calls: {
+    args: string[];
+    options: { timeout: number; signal?: AbortSignal; maxBuffer?: number };
+  }[] = [];
+  const cli = createObsidianCli(cliPath, async (_, args, options) => {
+    calls.push({ args, options });
+    return {
+      stdout:
+        args[1] === "vault"
+          ? vault.path
+          : args[1] === "quickadd:list"
+            ? "Command missing"
+            : "[]",
+    };
+  });
+  const result = await cli.prepareVault(vault, registry, signal);
+  assert.equal(result.ok, false);
+  assert.match(result.message, /not enabled/);
+  assert.deepEqual(
+    calls.map((c) => c.args),
+    [
+      ["vault=notes", "vault", "info=path"],
+      ["vault=notes", "quickadd:list"],
+      ["vault=notes", "plugins:enabled", "filter=community", "format=json"],
+    ],
+  );
+  let budget = 20_000;
+  for (const { args, options } of calls) {
+    assert.equal(options.signal, signal, args[1] + " probe cannot be aborted");
+    assert.equal(options.maxBuffer, 16 * 1024 * 1024);
+    assert.ok(options.timeout > 0 && options.timeout <= budget);
+    budget = options.timeout;
+  }
+});
+
+it("limits interactive startup to the readiness budget and keeps the long macro timeout", async () => {
+  const { signal } = new AbortController();
+  const calls: { timeout: number; signal?: AbortSignal }[] = [];
+  const cli = createObsidianCli(cliPath, async (_, _args, options) => {
+    calls.push(options);
+    return {
+      stdout: '{"ok":true,"port":1,"sessionId":"s","token":"t","choice":{}}',
+    };
+  });
+  await cli.startInteractive(vault, "inbox", { signal });
+  await cli.runChoice(vault, "macro");
+  assert.deepEqual(
+    calls.map((c) => c.timeout),
+    [20_000, 600_000],
+  );
+  assert.equal(calls[0].signal, signal);
+});
+
+it("opens the encoded vault in the background and stops polling on abort", async () => {
+  const owner = new AbortController();
+  const closed = vaultAt("/notes & drafts");
+  const calls: unknown[] = [];
+  const cli = createObsidianCli(cliPath, async (file, args, options) => {
+    calls.push([file, ...args, options.signal]);
+    setImmediate(() => owner.abort());
+    return { stdout: "" };
+  });
+  await assert.rejects(
+    cli.prepareVault(
+      closed,
+      { cliEnabled: true, vaults: [{ path: closed.path, open: false }] },
+      owner.signal,
+    ),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(calls, [
+    ["open", "-g", "obsidian://open?vault=notes%20%26%20drafts", owner.signal],
+  ]);
+});

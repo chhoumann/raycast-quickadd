@@ -7,6 +7,7 @@ import {
   type Handoff,
   type TrackedSession,
   trackSession,
+  sessionStore,
   type SessionState,
   doneMessage,
   driveSession,
@@ -320,5 +321,43 @@ describe("doneMessage", () => {
       doneMessage("Old QuickAdd", { file: "Output/A.md" }),
       "Ran Old QuickAdd",
     );
+  });
+});
+
+describe("session store", () => {
+  it("takes over one poll under StrictMode and quietly aborts on pop", async (t) => {
+    const { session, owner, requests, dropped } = await promptServer();
+    const first = await firstEvent(session, 50);
+    assert.equal(first.kind, "poll");
+    const ended: SessionState[] = [];
+    const store = sessionStore(session, first, (end) => ended.push(end));
+    store.subscribe(() => {})();
+    const leave = store.subscribe(() => {});
+    await Promise.resolve();
+    owner.abort();
+    assert.equal(session.signal.aborted, false);
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
+    leave();
+    await t.waitFor(() => assert.ok(dropped.includes("GET /poll")));
+    await t.waitFor(() =>
+      assert.deepEqual(requests, ["GET /poll", "POST /abort"]),
+    );
+    assert.deepEqual(ended, []);
+  });
+
+  it("reports a poll failure that arrives between timeout and driver attachment", async (t) => {
+    const { session, requests } = await promptServer();
+    const first = await firstEvent(session, 50);
+    assert.equal(first.kind, "poll");
+    await t.waitFor(() => assert.ok(requests.includes("GET /poll")));
+    server?.closeAllConnections();
+    await t.waitFor(() => assert.ok(requests.includes("POST /abort")));
+    const ended: SessionState[] = [];
+    const store = sessionStore(session, first, (end) => ended.push(end));
+    const leave = store.subscribe(() => {});
+    await t.waitFor(() => assert.equal(store.getSnapshot().state, "failed"));
+    leave();
+    assert.deepEqual(ended, [store.getSnapshot()]);
+    assert.deepEqual(requests, ["GET /poll", "POST /abort"]);
   });
 });

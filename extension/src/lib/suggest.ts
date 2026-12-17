@@ -15,17 +15,21 @@ interface SuggestResponse<T> {
 }
 
 export function createSuggestions({
-  invoke,
-}: Pick<ReturnType<typeof createObsidianCli>, "invoke">) {
+  invokeQuickAdd,
+}: Pick<ReturnType<typeof createObsidianCli>, "invokeQuickAdd">) {
   async function suggest<T>(
     vault: Vault,
     kind: "links" | "tags",
+    signal?: AbortSignal,
   ): Promise<T[]> {
     let response: SuggestResponse<T>;
     try {
-      response = await invoke<SuggestResponse<T>>(vault, "quickadd:suggest", {
-        kind,
-      });
+      response = await invokeQuickAdd<SuggestResponse<T>>(
+        vault,
+        "quickadd:suggest",
+        { kind },
+        { signal },
+      );
     } catch (error) {
       if (error instanceof CommandMissingError) {
         throw new ObsidianCliError(
@@ -42,12 +46,15 @@ export function createSuggestions({
     return response.items;
   }
 
-  function suggestLinks(vault: Vault): Promise<LinkItem[]> {
-    return suggest<LinkItem>(vault, "links");
+  function suggestLinks(
+    vault: Vault,
+    signal?: AbortSignal,
+  ): Promise<LinkItem[]> {
+    return suggest<LinkItem>(vault, "links", signal);
   }
 
-  function suggestTags(vault: Vault): Promise<TagItem[]> {
-    return suggest<TagItem>(vault, "tags");
+  function suggestTags(vault: Vault, signal?: AbortSignal): Promise<TagItem[]> {
+    return suggest<TagItem>(vault, "tags", signal);
   }
   return { suggestLinks, suggestTags };
 }
