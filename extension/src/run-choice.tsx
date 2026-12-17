@@ -17,13 +17,9 @@ import {
   showToast,
   useNavigation,
 } from "@raycast/api";
-import {
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { createStore } from "./lib/loader.ts";
+import { useLoader } from "./use-loader.ts";
 import { prepareVault, runChoice, startInteractive } from "./lib/obsidian.ts";
 import { obsidianOpenUrl } from "./lib/obsidianCli.ts";
 import { CurrentNotePicker } from "./completion-pickers.tsx";
@@ -46,7 +42,6 @@ import {
 } from "./interactive-session.tsx";
 import {
   type DoneResult,
-  type TrackedSession,
   trackSession,
   doneMessage,
   firstEvent,
@@ -55,7 +50,6 @@ import type { ChoiceSummary } from "./lib/types.ts";
 import {
   NO_QUICKADD_VAULT,
   OBSIDIAN_MISSING,
-  type Readiness,
   type Registry,
   type Vault,
   chooseVault,
@@ -216,7 +210,7 @@ function VaultGate(props: GateProps) {
   const [attempt, setAttempt] = useState(0);
   return (
     <Gate
-      key={attempt}
+      key={JSON.stringify([props.vault.path, props.choiceId, attempt])}
       {...props}
       onRetry={() => setAttempt((count) => count + 1)}
     />
@@ -230,57 +224,42 @@ function Gate({
   relaunched,
   onRetry,
 }: GateProps & { onRetry: () => void }) {
-  const [readiness, setReadiness] = useState<Readiness>();
-  // Raycast double-invokes effects (StrictMode); the ref keeps it to one open.
-  const readyRef = useRef<Promise<Readiness> | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    readyRef.current ??= prepareVault(vault, readRegistry());
-    void readyRef.current.then((result) => {
-      if (cancelled) return;
-      if (result.ok && result.opened && !relaunched) {
-        // Obsidian took focus to open the vault. Reopening this command brings
-        // Raycast back, and the new instance finds the vault ready.
-        void open(
-          withContext(RUN_CHOICE, {
-            vaultPath: vault.path,
-            choiceId,
-            value,
-            relaunched: true,
-          }),
-        ).catch(() => {
-          if (!cancelled)
-            setReadiness({
-              ok: false,
-              message:
-                "Could not reopen Raycast. Try again to continue in the open vault.",
-            });
-        });
-        return;
-      }
-      setReadiness(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
+  const { data: readiness, error } = useLoader(async (signal) => {
+    const result = await prepareVault(vault, readRegistry(), signal);
+    if (!result.ok) throw new Error(result.message);
+    if (!result.opened || relaunched) return result;
+    signal.throwIfAborted();
+    // Opening a vault takes focus. Only the relaunched command should run the choice.
+    try {
+      await open(
+        withContext(RUN_CHOICE, {
+          vaultPath: vault.path,
+          choiceId,
+          value,
+          relaunched: true,
+        }),
+      );
+    } catch {
+      throw new Error(
+        "Could not reopen Raycast. Try again to continue in the open vault.",
+      );
+    }
+  }, "Could not open the vault.");
+  if (error) {
+    return (
+      <ProblemView
+        title={`Could not open ${vault.name}`}
+        message={error}
+        vault={vault}
+        onRetry={onRetry}
+      />
+    );
+  }
   if (!readiness) {
     return (
       <List
         isLoading
         searchBarPlaceholder={choiceId ? "Running..." : SEARCH_CHOICES}
-      />
-    );
-  }
-  if (!readiness.ok) {
-    return (
-      <ProblemView
-        title={`Could not open ${vault.name}`}
-        message={readiness.message}
-        vault={vault}
-        onRetry={onRetry}
       />
     );
   }
@@ -329,6 +308,24 @@ function ChoiceList({
   choices: ChoiceSummary[];
   onReload: () => void;
 }) {
+  // Recent rows can move or disappear when history changes. The list owns
+  // the launch until the pushed session takes over.
+  const [pending] = useState(() => createStore(false));
+  const launching = useSyncExternalStore(
+    pending.subscribe,
+    pending.getSnapshot,
+  );
+  function launch(choice: ChoiceSummary, run: Launch) {
+    history.visit(choice);
+    pending.run(async (owner, publish) => {
+      publish(true);
+      try {
+        await run(owner);
+      } finally {
+        publish(false);
+      }
+    });
+  }
   const runnable = choices.filter((choice) => choice.runnable);
   const history = choiceHistory(cache, vault.path);
   const ranks = useSyncExternalStore(cache.subscribe, history.ranks);
@@ -365,7 +362,7 @@ function ChoiceList({
   );
 
   return (
-    <List searchBarPlaceholder={SEARCH_CHOICES}>
+    <List isLoading={launching} searchBarPlaceholder={SEARCH_CHOICES}>
       <List.EmptyView
         title="No choices found"
         description={
@@ -381,7 +378,7 @@ function ChoiceList({
             key={`recent-${choice.id}`}
             vault={vault}
             choice={choice}
-            onRun={history.visit}
+            onRun={launch}
             listActions={listActions}
           />
         ))}
@@ -393,7 +390,7 @@ function ChoiceList({
               key={choice.id}
               vault={vault}
               choice={choice}
-              onRun={history.visit}
+              onRun={launch}
               listActions={listActions}
             />
           ))}
@@ -407,61 +404,47 @@ function ChoiceList({
  * Opens one choice directly (used when launched from a pinned Quicklink). The
  * session view shows the run from the start and closes the window with a HUD.
  */
-function DirectChoice({
-  vault,
-  choice,
-  value,
-  onRetry,
-}: {
+interface DirectProps {
   vault: Vault;
   choice: ChoiceSummary;
   value?: string;
   onRetry: () => void;
-}) {
-  const [current, setCurrent] = useState<CurrentNote>();
-  const asking = asksForCurrentNote(choice) && current === undefined;
-  const [view, setView] = useState<
-    | { phase: "loading" }
-    | { phase: "attach"; session: TrackedSession }
-    | { phase: "error"; message: string }
-  >({ phase: "loading" });
-  useEffect(() => {
-    if (asking) return;
-    const owner = new AbortController();
-    // StrictMode cleans up the first effect synchronously, before starting the CLI.
-    queueMicrotask(async () => {
-      if (owner.signal.aborted) return;
-      try {
-        const { session } = await startInteractive(vault, choice.id, {
-          vars: value === undefined ? undefined : { value },
-          current: currentFor(choice, current),
-        });
-        const run = trackSession(session, owner.signal);
-        if (!owner.signal.aborted) setView({ phase: "attach", session: run });
-      } catch (error) {
-        if (!owner.signal.aborted)
-          setView({
-            phase: "error",
-            message:
-              error instanceof Error
-                ? error.message
-                : "Could not start QuickAdd.",
-          });
-      }
-    });
-    return () => owner.abort();
-  }, [asking]);
+}
 
-  if (asking) {
+function DirectChoice(props: DirectProps) {
+  const [current, setCurrent] = useState<CurrentNote>();
+  if (asksForCurrentNote(props.choice) && current === undefined) {
     return (
-      <CurrentNotePicker vault={vault} choice={choice} onPick={setCurrent} />
+      <CurrentNotePicker
+        vault={props.vault}
+        choice={props.choice}
+        onPick={setCurrent}
+      />
     );
   }
-  if (view.phase === "attach") {
+  return <DirectRun {...props} current={current} />;
+}
+
+function DirectRun({
+  vault,
+  choice,
+  current,
+  value,
+  onRetry,
+}: DirectProps & { current?: CurrentNote }) {
+  const { data: session, error } = useLoader(async (signal) => {
+    const { session } = await startInteractive(vault, choice.id, {
+      vars: value === undefined ? undefined : { value },
+      current: currentFor(choice, current),
+      signal,
+    });
+    return trackSession(session, signal);
+  }, "Could not start QuickAdd.");
+  if (session) {
     return (
       <InteractiveSessionView
         vault={vault}
-        session={view.session}
+        session={session}
         choiceName={choice.name}
         onEnd={(end) =>
           void showHUD(
@@ -473,11 +456,11 @@ function DirectChoice({
       />
     );
   }
-  if (view.phase === "error") {
+  if (error) {
     return (
       <ProblemView
         title={`Could not run ${choice.name}`}
-        message={view.message}
+        message={error}
         vault={vault}
         onRetry={onRetry}
       />
@@ -504,6 +487,8 @@ function groupByParent(
   );
 }
 
+type Launch = (owner: AbortController) => Promise<void>;
+
 function ChoiceItem({
   vault,
   choice,
@@ -512,88 +497,86 @@ function ChoiceItem({
 }: {
   vault: Vault;
   choice: ChoiceSummary;
-  onRun: (choice: ChoiceSummary) => void;
+  onRun: (choice: ChoiceSummary, run: Launch) => void;
   /** Actions that belong to the list, not to this choice. */
   listActions: ReactNode;
 }) {
   const { push, pop } = useNavigation();
-  const ownerRef = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const owner = new AbortController();
-    ownerRef.current = owner;
-    return () => owner.abort();
-  }, []);
-
-  async function runInteractive(current?: CurrentNote) {
-    const owner = ownerRef.current;
-    if (!owner || owner.signal.aborted) return;
-    onRun(choice);
-    const toast = await showToast({
-      style: Toast.Style.Animated,
-      title: `Running ${choice.name}...`,
-    });
-    try {
-      const started = await startInteractive(vault, choice.id, {
-        current: currentFor(choice, current),
+  function runInteractive(current?: CurrentNote) {
+    onRun(choice, async (owner) => {
+      const { signal } = owner;
+      const toast = await showToast({
+        style: Toast.Style.Animated,
+        title: `Running ${choice.name}...`,
       });
-      const session = trackSession(started.session, owner.signal);
-      if (owner.signal.aborted) {
+      try {
+        signal.throwIfAborted();
+        const started = await startInteractive(vault, choice.id, {
+          signal,
+          current: currentFor(choice, current),
+        });
+        const session = trackSession(started.session, signal);
+        if (signal.aborted) {
+          await toast.hide();
+          return;
+        }
+        const first = await firstEvent(session, STALL_MS);
+        if (first.kind === "error") throw new Error(first.error);
         await toast.hide();
-        return;
+        if (signal.aborted) return;
+        if (first.kind === "done") {
+          await showToast(doneToast(vault, choice.name, first.result));
+          return;
+        }
+        push(
+          <InteractiveSessionView
+            vault={vault}
+            session={session}
+            choiceName={choice.name}
+            handoff={first}
+            onEnd={(end) => {
+              pop();
+              void showToast(
+                end.state === "done"
+                  ? doneToast(vault, choice.name, end.result)
+                  : { style: Toast.Style.Success, title: "Canceled" },
+              );
+            }}
+          />,
+          () => owner.abort(),
+        );
+      } catch (error) {
+        await toast.hide();
+        if (signal.aborted) return;
+        await showToast({
+          style: Toast.Style.Failure,
+          title: `Could not run ${choice.name}`,
+          message: error instanceof Error ? error.message : undefined,
+        });
       }
-      const first = await firstEvent(session, STALL_MS);
-      if (first.kind === "error") throw new Error(first.error);
-      await toast.hide();
-      if (owner.signal.aborted) return;
-      if (first.kind === "done") {
-        await showToast(doneToast(vault, choice.name, first.result));
-        return;
-      }
-      push(
-        <InteractiveSessionView
-          vault={vault}
-          session={session}
-          choiceName={choice.name}
-          handoff={first}
-          onEnd={(end) => {
-            pop();
-            void showToast(
-              end.state === "done"
-                ? doneToast(vault, choice.name, end.result)
-                : { style: Toast.Style.Success, title: "Canceled" },
-            );
-          }}
-        />,
-      );
-    } catch (error) {
-      await toast.hide();
-      if (owner.signal.aborted) return;
-      await showToast({
-        style: Toast.Style.Failure,
-        title: `Could not run ${choice.name}`,
-        message: error instanceof Error ? error.message : undefined,
-      });
-    }
+    });
   }
 
-  async function runInObsidian() {
-    onRun(choice);
+  async function runInObsidian({ signal }: AbortController) {
     const toast = await showToast({
       style: Toast.Style.Animated,
       title: `Running ${choice.name} in Obsidian...`,
       message: "Complete the prompts in Obsidian",
     });
     try {
+      signal.throwIfAborted();
       await open(obsidianOpenUrl(vault)); // bring Obsidian forward so prompts are visible
-      const result = await runChoice(vault, choice.id, { ui: true });
+      const result = await runChoice(vault, choice.id, { ui: true, signal });
       if (!result.ok) {
         throw new Error(result.error ?? "Choice execution failed");
       }
       await toast.hide();
+      if (signal.aborted) return;
       await showToast(doneToast(vault, choice.name, result));
       await popToRoot();
     } catch (error) {
       await toast.hide();
+      if (signal.aborted) return;
       await showToast({
         style: Toast.Style.Failure,
         title: `Could not run ${choice.name}`,
@@ -634,7 +617,7 @@ function ChoiceItem({
                   choice={choice}
                   onPick={(current) => {
                     pop();
-                    void runInteractive(current);
+                    runInteractive(current);
                   }}
                 />
               }
@@ -649,7 +632,7 @@ function ChoiceItem({
           <Action
             title="Run in Obsidian"
             icon={Icon.AppWindow}
-            onAction={runInObsidian}
+            onAction={() => onRun(choice, runInObsidian)}
           />
           <Action.CreateQuicklink
             title="Pin as Quicklink"

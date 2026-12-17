@@ -1,12 +1,19 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { CurrentNote } from "./current-note.ts";
 import type { InteractiveSession } from "./interactive.ts";
-import type { ChoiceRef, InteractiveResponse, RunResponse } from "./types.ts";
+import type {
+  ChoiceRef,
+  InteractiveResponse,
+  ListResponse,
+  RunResponse,
+} from "./types.ts";
 import {
   OBSIDIAN_MISSING,
+  OPEN_TIMEOUT_MS,
   type Readiness,
   type RegistryResult,
   type Vault,
@@ -60,6 +67,7 @@ function resolveCliPath(cliPath?: string): string {
 }
 
 interface RunOptions {
+  signal?: AbortSignal;
   /** Allow interactive prompts inside Obsidian instead of failing headlessly. */
   ui?: boolean;
   /** Values may be arrays (multi-select variables); passed verbatim via vars JSON. */
@@ -84,27 +92,32 @@ function runParams(options: RunOptions): Record<string, string | undefined> {
 type Exec = (
   file: string,
   args: string[],
-  options: { timeout: number; maxBuffer?: number },
+  options: { timeout: number; maxBuffer?: number; signal?: AbortSignal },
 ) => Promise<{ stdout: string }>;
+
+interface InvokeOptions {
+  timeout?: number;
+  signal?: AbortSignal;
+  cli?: string;
+}
 
 export function createObsidianCli(
   getCliPath: () => string | undefined,
   exec: Exec = execFileAsync,
 ) {
-  /**
-   * Invoke an Obsidian CLI command and parse QuickAdd's JSON envelope.
-   *
-   * Plugin-level failures come back as JSON `{ok:false, error}` (returned as-is
-   * for the caller to handle). Transport failures ("Vault not found.", Obsidian
-   * not running) are plain text and are thrown as ObsidianCliError.
-   */
-  async function invoke<T extends { ok: boolean; error?: string }>(
+  // Read-only calls and interactive startup should answer within the same
+  // budget as opening the vault. A full run can wait on UI, AI or network.
+  async function invoke(
     vault: Vault,
     command: string,
     params: Record<string, string | undefined>,
-    captureValue?: unknown,
-  ): Promise<T> {
-    const cli = resolveCliPath(getCliPath());
+    {
+      timeout = OPEN_TIMEOUT_MS,
+      signal,
+      cli = resolveCliPath(getCliPath()),
+    }: InvokeOptions,
+  ): Promise<string> {
+    signal?.throwIfAborted();
     const args = [`vault=${vault.name}`, command];
     for (const [key, value] of Object.entries(params)) {
       if (value === undefined) continue;
@@ -113,21 +126,32 @@ export function createObsidianCli(
       args.push(value === "" ? key : `${key}=${value}`);
     }
 
-    let output: string;
     try {
       const { stdout } = await exec(cli, args, {
-        timeout: 10 * 60 * 1000, // macros can run long (AI, network)
+        timeout,
+        signal,
         maxBuffer: 16 * 1024 * 1024,
       });
-      output = stdout.trim();
+      return stdout.trim();
     } catch (error) {
+      signal?.throwIfAborted();
       // A nonzero exit can still carry QuickAdd’s JSON on stdout.
       // Never forward execFile’s message, which includes the entire command.
       const failed = error as { stdout?: string; stderr?: string };
-      output = failed.stdout?.trim() ?? "";
-      if (!output) throw transportError(vault, failed.stderr ?? "");
+      const output = failed.stdout?.trim();
+      if (output) return output;
+      throw transportError(vault, failed.stderr ?? "");
     }
+  }
 
+  async function invokeQuickAdd<T extends { ok: boolean; error?: string }>(
+    vault: Vault,
+    command: string,
+    params: Record<string, string | undefined>,
+    options: InvokeOptions & { captureValue?: unknown },
+  ): Promise<T> {
+    const output = await invoke(vault, command, params, options);
+    const { captureValue } = options;
     let response: T;
     try {
       response = JSON.parse(output);
@@ -154,6 +178,7 @@ export function createObsidianCli(
   async function prepareVault(
     vault: Vault,
     registry: RegistryResult,
+    signal?: AbortSignal,
   ): Promise<Readiness> {
     if (!registry) return { ok: false, message: OBSIDIAN_MISSING };
     if ("error" in registry) return { ok: false, message: registry.error };
@@ -162,20 +187,38 @@ export function createObsidianCli(
       const cli = resolveCliPath(getCliPath());
       return await ensureVaultReady(vault, {
         registry,
-        open: async (url, timeout) => {
-          await exec("open", ["-g", url], { timeout });
+        open: async (timeout) => {
+          signal?.throwIfAborted();
+          await exec("open", ["-g", obsidianOpenUrl(vault)], {
+            timeout,
+            signal,
+          });
         },
-        runCli: async (args, timeout) => {
-          try {
-            return (await exec(cli, args, { timeout })).stdout;
-          } catch (error) {
-            return (error as { stdout?: string }).stdout ?? "";
-          }
+        path: (timeout) =>
+          invoke(vault, "vault", { info: "path" }, { cli, timeout, signal }),
+        list: (timeout) =>
+          invokeQuickAdd<ListResponse>(
+            vault,
+            "quickadd:list",
+            {},
+            { cli, timeout, signal },
+          ),
+        quickAddEnabled: async (timeout) => {
+          const output = await invoke(
+            vault,
+            "plugins:enabled",
+            { filter: "community", format: "json" },
+            { cli, timeout, signal },
+          );
+          return (JSON.parse(output) as { id: string }[]).some(
+            ({ id }) => id === "quickadd",
+          );
         },
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        sleep: (ms) => sleep(ms, undefined, { signal }),
         now: () => Math.floor(performance.now()),
       });
     } catch (error) {
+      signal?.throwIfAborted();
       return {
         ok: false,
         message:
@@ -189,14 +232,18 @@ export function createObsidianCli(
   async function startInteractive(
     vault: Vault,
     choiceId: string,
-    options: { vars?: Record<string, string>; current?: CurrentNote } = {},
+    options: {
+      vars?: Record<string, string>;
+      current?: CurrentNote;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<{ session: InteractiveSession; choice: ChoiceRef }> {
     const { vars, current } = options;
-    const response = await invoke<InteractiveResponse>(
+    const response = await invokeQuickAdd<InteractiveResponse>(
       vault,
       "quickadd:interactive",
       { id: choiceId, vars: vars && JSON.stringify(vars), current },
-      vars?.value,
+      { captureValue: vars?.value, signal: options.signal },
     );
     const { port, sessionId, token, choice } = response;
     if (!response.ok || !port || !sessionId || !token || !choice) {
@@ -216,18 +263,22 @@ export function createObsidianCli(
     choiceId: string,
     options: RunOptions = {},
   ): Promise<RunResponse> {
-    return invoke<RunResponse>(
+    return invokeQuickAdd<RunResponse>(
       vault,
       "quickadd:run",
       {
         id: choiceId,
         ...runParams(options),
       },
-      options.vars?.value,
+      {
+        captureValue: options.vars?.value,
+        signal: options.signal,
+        timeout: 10 * 60 * 1000,
+      },
     );
   }
 
-  return { invoke, prepareVault, startInteractive, runChoice };
+  return { invokeQuickAdd, prepareVault, startInteractive, runChoice };
 }
 
 export function obsidianOpenUrl(

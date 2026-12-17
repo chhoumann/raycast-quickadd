@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { createStore } from "./loader.ts";
 import type { ChoiceEffect } from "./types.ts";
 
 interface SuggesterItem {
@@ -237,8 +238,10 @@ async function replyToPrompt(
   s: InteractiveSession,
   requestId: string,
   value: ReplyValue,
+  signal: AbortSignal,
 ): Promise<void> {
   const res = await fetch(url(s, "/reply"), {
+    signal,
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ requestId, value }),
@@ -311,9 +314,38 @@ export function driveSession(
       if (current.state !== "prompt") return;
       const { requestId } = current.pending;
       enter({ state: "working" });
-      replyToPrompt(run.session, requestId, value).catch(fail);
+      replyToPrompt(run.session, requestId, value, run.signal).catch(fail);
     },
     cancel: () => end({ state: "cancelled" }),
     cancelQuietly: () => end({ state: "cancelled" }, false),
+  };
+}
+
+export function sessionStore(
+  run: TrackedSession,
+  handoff: Handoff | undefined,
+  onEnd: (end: SessionEnd | Extract<SessionState, { state: "failed" }>) => void,
+) {
+  let driver: SessionDriver | undefined;
+  const store = createStore(initialState(handoff), ({ signal }, publish) => {
+    driver = driveSession(run, {
+      handoff,
+      onChange(state) {
+        publish(state);
+        if (
+          state.state === "done" ||
+          state.state === "cancelled" ||
+          state.state === "failed"
+        )
+          onEnd(state);
+      },
+    });
+    signal.addEventListener("abort", driver.cancelQuietly, { once: true });
+  });
+  return {
+    subscribe: store.subscribe,
+    getSnapshot: store.getSnapshot,
+    answer: (value: ReplyValue) => driver?.answer(value),
+    cancel: () => driver?.cancel(),
   };
 }

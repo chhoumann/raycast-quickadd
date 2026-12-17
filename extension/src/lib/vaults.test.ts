@@ -117,11 +117,15 @@ describe("sameNameConflict", () => {
 
 describe("ensureVaultReady", () => {
   const vault = vaultAt("/Users/me/e2e-vault");
-  const listed = { id: "e2e-text", name: "Capture text", currentNote: "none" };
-  // What Obsidian 1.13's CLI prints for a command no plugin has registered.
-  const notFound = (command: string) =>
-    `Error: Command "${command}" not found. It may require a plugin to be enabled.\n`;
-
+  const listed = {
+    id: "e2e-text",
+    name: "Capture text",
+    path: "Capture text",
+    type: "Capture",
+    command: false,
+    runnable: true,
+    currentNote: "none",
+  } as const;
   /**
    * An Obsidian that starts answering as the vault after `emptyAnswers` polls,
    * and whose QuickAdd starts listing after `silentLists` more.
@@ -142,23 +146,17 @@ describe("ensureVaultReady", () => {
     let clock = 0;
     let polls = 0;
     let lists = 0;
-    const opened: string[] = [];
+    const opened: number[] = [];
     const deps: ReadyDeps = {
       registry: { cliEnabled, vaults: [{ path: vault.path, open }] },
-      open: async (url) => {
-        opened.push(url);
+      open: async () => {
+        opened.push(clock);
       },
-      runCli: async ([, command]) => {
-        if (command === "vault") {
-          polls++;
-          return polls > emptyAnswers ? `${vault.path}/\n` : "";
-        }
-        if (command === "plugins:enabled") {
-          return JSON.stringify(enabledPlugins.map((id) => ({ id })));
-        }
-        lists++;
-        if (lists <= silentLists) return notFound(command);
-        return JSON.stringify({ ok: true, choices: [listed] });
+      path: async () => (++polls > emptyAnswers ? vault.path + "/" : ""),
+      quickAddEnabled: async () => enabledPlugins.includes("quickadd"),
+      list: async () => {
+        if (++lists <= silentLists) throw new Error("Command missing");
+        return { ok: true, command: "quickadd:list", choices: [listed] };
       },
       sleep: async (ms) => {
         clock += ms;
@@ -171,10 +169,21 @@ describe("ensureVaultReady", () => {
   it("includes the first probe and plugin check in one 20 second deadline", async () => {
     const { deps, elapsed } = obsidian({ open: true });
     const budgets: number[] = [];
-    deps.runCli = async ([, command], timeout = 10_000) => {
+    const spend = async (timeout: number) => {
       budgets.push(timeout);
       await deps.sleep(Math.min(9_000, timeout));
-      return command === "vault" ? vault.path : "";
+    };
+    deps.path = async (timeout) => {
+      await spend(timeout);
+      return vault.path;
+    };
+    deps.list = async (timeout) => {
+      await spend(timeout);
+      throw new Error("Not ready");
+    };
+    deps.quickAddEnabled = async (timeout) => {
+      await spend(timeout);
+      return true;
     };
     const result = await ensureVaultReady(vault, deps);
     assert.equal(elapsed(), 20_000, "readiness exceeded its deadline");
@@ -185,12 +194,12 @@ describe("ensureVaultReady", () => {
   it("budgets open and truncates the final sleep without spawning another probe", async () => {
     const { deps, elapsed } = obsidian({ open: true });
     const budgets: number[] = [];
-    deps.runCli = async (_, timeout = 20_000) => {
+    deps.path = async (timeout) => {
       budgets.push(timeout);
       await deps.sleep(19_800);
       return "";
     };
-    deps.open = async (_, timeout = 20_000) => {
+    deps.open = async (timeout) => {
       budgets.push(timeout);
     };
     await ensureVaultReady(vault, deps);
@@ -233,15 +242,13 @@ describe("ensureVaultReady", () => {
       opened: true,
       choices: [listed],
     });
-    assert.deepEqual(opened, ["obsidian://open?vault=e2e-vault"]);
+    assert.deepEqual(opened, [0]);
     assert.equal(elapsed(), 2000);
   });
 
   it("does not trust another vault that answers to the same name", async () => {
     const { deps } = obsidian({ open: true });
-    const runCli = deps.runCli;
-    deps.runCli = async (args, timeout) =>
-      args[1] === "vault" ? "/elsewhere/e2e-vault\n" : runCli(args, timeout);
+    deps.path = async () => "/elsewhere/e2e-vault";
     const result = await ensureVaultReady(vault, deps);
     assert.deepEqual(result, {
       ok: false,
@@ -280,11 +287,11 @@ describe("ensureVaultReady", () => {
 
   it("passes on QuickAdd's own error instead of waiting for a better answer", async () => {
     const { deps, opened, elapsed } = obsidian({ open: true });
-    const runCli = deps.runCli;
-    deps.runCli = async (args, timeout) =>
-      args[1] === "quickadd:list"
-        ? '{"command":"quickadd:list","ok":false,"error":"settings are unreadable"}'
-        : runCli(args, timeout);
+    deps.list = async () => ({
+      command: "quickadd:list",
+      ok: false,
+      error: "settings are unreadable",
+    });
     assert.deepEqual(await ensureVaultReady(vault, deps), {
       ok: false,
       message:

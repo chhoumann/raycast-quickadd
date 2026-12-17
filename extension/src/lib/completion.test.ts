@@ -4,6 +4,7 @@ import {
   insertLink,
   insertTag,
   linkTriggerAt,
+  openCompletion,
   tagTriggerAt,
 } from "./completion.ts";
 
@@ -94,3 +95,32 @@ describe("insertTag", () => {
     assert.equal(insertTag("a #later", 2, "work"), "a #work later");
   });
 });
+
+for (const trigger of ["[[", "#"]) {
+  it(`restores focus only on native pop after ${trigger} selection or Escape`, () => {
+    const events: string[] = [];
+    type Pick = (value: string) => void;
+    let select: Pick | undefined;
+    let onPop: (() => void) | undefined;
+    openCompletion("", trigger, {
+      link: (pick: Pick) => pick,
+      tag: (pick: Pick) => pick,
+      push: (pick, restore) => {
+        select = pick;
+        onPop = restore;
+      },
+      pop: () => events.push("pop"),
+      setValue: (value) => events.push(value),
+      focus: () => events.push("focus"),
+    });
+    assert.ok(select);
+    assert.ok(onPop);
+    assert.deepEqual(events, []);
+    if (trigger === "[[") select("Plan");
+    onPop();
+    assert.deepEqual(
+      events,
+      trigger === "[[" ? ["[[Plan]]", "pop", "focus"] : ["focus"],
+    );
+  });
+}

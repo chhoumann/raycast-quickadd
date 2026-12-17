@@ -47,3 +47,43 @@ export function insertTag(value: string, at: number, tag: string): string {
   const separator = /^\s/.test(rest) ? "" : " ";
   return `${value.slice(0, at)}#${tag}${separator}${rest}`;
 }
+
+/** Popping without a selection leaves the typed trigger intact. */
+export function openCompletion<View>(
+  prev: string,
+  next: string,
+  {
+    link,
+    tag,
+    push,
+    pop,
+    focus,
+    setValue,
+  }: {
+    link: (pick: (text: string) => void) => View;
+    tag: (pick: (tag: string) => void) => View;
+    push: (view: View, onPop: () => void) => void;
+    pop: () => void;
+    focus: () => void;
+    setValue: (value: string) => void;
+  },
+) {
+  function pick(value: string) {
+    setValue(value);
+    pop();
+  }
+  const at = linkTriggerAt(prev, next);
+  if (at !== undefined) {
+    push(
+      link((text) => pick(insertLink(next, at, text))),
+      focus,
+    );
+    return;
+  }
+  const hash = tagTriggerAt(prev, next);
+  if (hash !== undefined)
+    push(
+      tag((value) => pick(insertTag(next, hash, value))),
+      focus,
+    );
+}
